@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Card } from "@/components/ui/card";
 import {
   Download,
@@ -30,6 +31,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
+import { normalizeFilePath } from "@/lib/filePath";
 
 export interface FileItem {
   name: string;
@@ -41,11 +43,14 @@ export interface FileItem {
 }
 
 const Index = () => {
+  const navigate = useNavigate();
+  const { path: searchPath } = useSearch({ from: "/_authenticated/" });
+  const currentPath = normalizeFilePath(searchPath);
+
   const [files, setFiles] = useState<FileItem[]>([]);
   const [filteredFiles, setFilteredFiles] = useState<FileItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [currentPath, setCurrentPath] = useState(".");
   const [previewFile, setPreviewFile] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [starredFiles, setStarredFiles] = useState<Set<string>>(new Set());
@@ -89,7 +94,9 @@ const Index = () => {
           body: JSON.stringify({ sourcePath: filePath }),
         });
         if (response.ok) successCount++;
-      } catch {}
+      } catch {
+        // Continue with the rest of the batch; failures are reflected in the count.
+      }
     }
     clearSelection();
     fetchFiles();
@@ -170,24 +177,28 @@ const Index = () => {
     }
   };
 
-  const handleNavigate = (path: string) => {
-    setCurrentPath(path);
-    fetchFiles(path);
-  };
+  const handleNavigate = useCallback(
+    (path: string) => {
+      const normalizedPath = normalizeFilePath(path);
+      navigate({
+        to: "/",
+        search: normalizedPath === "." ? {} : { path: normalizedPath },
+      });
+    },
+    [navigate],
+  );
 
   const handlePreview = (fileName: string) => {
     setPreviewFile(fileName);
   };
 
   useEffect(() => {
-    const initializeApp = () => {
-      fetchFiles();
-      fetchStarredFiles();
-    };
+    fetchFiles(currentPath);
+  }, [currentPath, fetchFiles]);
 
-    initializeApp();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Only run once on mount
+  useEffect(() => {
+    fetchStarredFiles();
+  }, [fetchStarredFiles]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

@@ -55,8 +55,9 @@ function getInlineUrl(token: string): string {
   return `/api/shares/access/${token}?mode=inline`;
 }
 
-function getDownloadUrl(token: string): string {
-  return `/api/shares/access/${token}?mode=download`;
+function getDownloadUrl(token: string, filePath?: string): string {
+  const base = `/api/shares/access/${token}?mode=download`;
+  return filePath ? `${base}&file=${encodeURIComponent(filePath)}` : base;
 }
 
 function FilePreview({
@@ -334,18 +335,24 @@ export default function ShareAccess() {
     fetchShareInfo(password);
   };
 
-  const downloadFile = async (filePath: string) => {
+  const downloadFile = async (filePath?: string) => {
     if (!token) return;
     try {
-      const url = getDownloadUrl(token);
+      const url = getDownloadUrl(token, filePath);
       const headers: Record<string, string> = {};
       if (password) headers["X-Share-Password"] = password;
       const res = await fetch(url, { headers });
+      if (!res.ok) {
+        throw new Error("Failed to download file");
+      }
       const blob = await res.blob();
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = blobUrl;
-      a.download = filePath.split("/").pop() || "download";
+      const name =
+        (filePath || fileInfo?.path || "download").split("/").filter(Boolean).pop() ||
+        "download";
+      a.download = filePath ? name : `${name}.zip`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -462,14 +469,22 @@ export default function ShareAccess() {
           <ShareBranding />
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <FolderIcon className="w-6 h-6 text-primary" />
-                Shared Folder: {fileInfo.path}
-              </CardTitle>
-              <CardDescription>
-                {fileInfo.files.length} item
-                {fileInfo.files.length !== 1 ? "s" : ""}
-              </CardDescription>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <CardTitle className="flex items-center gap-2">
+                    <FolderIcon className="w-6 h-6 text-primary" />
+                    Shared Folder: {fileInfo.path}
+                  </CardTitle>
+                  <CardDescription>
+                    {fileInfo.files.length} item
+                    {fileInfo.files.length !== 1 ? "s" : ""}
+                  </CardDescription>
+                </div>
+                <Button onClick={() => downloadFile()}>
+                  <Download className="w-4 h-4 mr-2" />
+                  Download ZIP
+                </Button>
+              </div>
             </CardHeader>
             <CardContent>
               <div className="space-y-2">
@@ -493,15 +508,13 @@ export default function ShareAccess() {
                         </p>
                       </div>
                     </div>
-                    {!file.isDir && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => downloadFile(file.path)}
-                      >
-                        <Download className="w-4 h-4" />
-                      </Button>
-                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => downloadFile(file.path)}
+                    >
+                      <Download className="w-4 h-4" />
+                    </Button>
                   </div>
                 ))}
               </div>

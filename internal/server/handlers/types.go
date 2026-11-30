@@ -23,13 +23,13 @@ type File struct {
 // through the file manager UI. They contain secrets, internal state, or
 // infrastructure that end users should not see or operate on.
 var SensitiveSystemNames = []string{
-	".beamdrop",            // config dir: contains jwt_secret, beamdrop.db, beamdrop.log
-	".beamdrop_trash",      // internal trash bin
-	".beamdrop_data",       // legacy internal data dir
-	"beamdrop.db",          // SQLite database (in case it ends up at the root)
-	"beamdrop.db-journal",  // SQLite journal file
-	"beamdrop.db-shm",      // SQLite shared memory file
-	"beamdrop.db-wal",      // SQLite write-ahead log
+	".beamdrop",           // config dir: contains jwt_secret, beamdrop.db, beamdrop.log
+	".beamdrop_trash",     // internal trash bin
+	".beamdrop_data",      // legacy internal data dir
+	"beamdrop.db",         // SQLite database (in case it ends up at the root)
+	"beamdrop.db-journal", // SQLite journal file
+	"beamdrop.db-shm",     // SQLite shared memory file
+	"beamdrop.db-wal",     // SQLite write-ahead log
 }
 
 // IsSensitiveName reports whether a top-level entry name is a sensitive
@@ -117,6 +117,18 @@ func ResolvePath(sharedDir, reqPath string) (string, error) {
 	return absTarget, nil
 }
 
+// isPathWithin reports whether target is base itself or lives inside base.
+func isPathWithin(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // IsFile checks if the given path is a file
 func IsFile(path string) bool {
 	info, err := os.Stat(path)
@@ -148,4 +160,3 @@ func FormatModTime(modTime string) string {
 	}
 	return t.Format("2006-01-02 15:04:05")
 }
-

@@ -1151,6 +1151,17 @@ Content-Type: application/json
 GET /api/shares/access/{token}?mode=download
 ```
 
+Downloading a directory returns a ZIP archive of its contents.
+
+**Download a specific entry inside a shared directory:**
+
+```
+GET /api/shares/access/{token}?mode=download&file=documents/report.pdf
+```
+
+The `file` path must stay inside the shared directory. If it points to a
+directory, that directory is returned as a ZIP archive.
+
 **Inline preview mode:**
 
 ```
@@ -1171,7 +1182,7 @@ GET /api/shares/download/{token}
 GET /api/shares/download/{token}?pwd=my-password
 ```
 
-> Directories cannot be downloaded via this endpoint.
+> Directories are returned as a ZIP archive of their contents.
 
 **Web UI:** When creating a share link, the dialog shows both a **Preview Link** and a **Download Link**. The Shares Management page (`/shares`) also offers copy buttons for both link types for every active share.
 

@@ -24,11 +24,15 @@ import (
 )
 
 type FileHandler struct {
-	sharedDir string
+	sharedDir     string
+	maxUploadSize int64
 }
 
-func NewFileHandler(sharedDir string) *FileHandler {
-	return &FileHandler{sharedDir: sharedDir}
+func NewFileHandler(sharedDir string, maxUploadSize int64) *FileHandler {
+	if maxUploadSize <= 0 {
+		maxUploadSize = config.MaxUploadSize
+	}
+	return &FileHandler{sharedDir: sharedDir, maxUploadSize: maxUploadSize}
 }
 
 func (h *FileHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
@@ -149,11 +153,11 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Upload request received")
 
 	// Set max upload size limit on the request body
-	r.Body = http.MaxBytesReader(w, r.Body, config.MaxUploadSize)
+	r.Body = http.MaxBytesReader(w, r.Body, h.maxUploadSize)
 	if err := r.ParseMultipartForm(config.MultipartFormMaxMemory); err != nil {
 		slog.Error("Invalid upload request", "error", err)
-		if err.Error() == "http: request body too large" {
-			errors.FileTooLarge(FormatFileSize(config.MaxUploadSize)).WriteHTTPResponse(w)
+		if strings.Contains(err.Error(), "request body too large") {
+			errors.FileTooLarge(FormatFileSize(h.maxUploadSize)).WriteHTTPResponse(w)
 			return
 		}
 		errors.InvalidRequest("Invalid upload").WriteHTTPResponse(w)
@@ -195,9 +199,9 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	firstUploadedFile := ""
 	for _, header := range headers {
 		// Check file size against limit
-		if header.Size > config.MaxUploadSize {
-			slog.Error("File size exceeds limit", "size", header.Size, "limit", config.MaxUploadSize)
-			errors.FileTooLarge(FormatFileSize(config.MaxUploadSize)).WriteHTTPResponse(w)
+		if header.Size > h.maxUploadSize {
+			slog.Error("File size exceeds limit", "size", header.Size, "limit", h.maxUploadSize)
+			errors.FileTooLarge(FormatFileSize(h.maxUploadSize)).WriteHTTPResponse(w)
 			return
 		}
 

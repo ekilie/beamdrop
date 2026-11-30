@@ -131,6 +131,8 @@ func main() {
 	rateLimit := flag.Int("rate-limit", 100, "General rate limit in requests/min per IP (0 = disabled)")
 	shutdownTimeout := flag.Duration("shutdown-timeout", 30*time.Second, "Graceful shutdown timeout")
 	maxStorageStr := flag.String("max-storage", "0", "Maximum total storage, e.g. 500MB, 10GB, 1TB (0 = unlimited)")
+	maxUploadSizeStr := flag.String("max-upload-size", "0", "Maximum upload size, e.g. 500MB, 10GB, 1TB (0 = use default 5GB)")
+
 	trustedProxies := flag.String("trusted-proxies", "", "Comma-separated list of trusted proxy IPs/CIDRs for X-Forwarded-For (empty = trust direct connection only)")
 	jwtSecret := flag.String("jwt-secret", "", "JWT signing secret (min 32 bytes; empty = auto-generate and persist to <dir>/.beamdrop/jwt_secret)")
 	disableCSP := flag.Bool("disable-csp", false, "Disable Content-Security-Policy header (useful behind CDN/proxy like Cloudflare)")
@@ -168,6 +170,7 @@ func main() {
 	envInt("rate-limit", "BEAMDROP_RATE_LIMIT", rateLimit)
 	envDuration("shutdown-timeout", "BEAMDROP_SHUTDOWN_TIMEOUT", shutdownTimeout)
 	envStr("max-storage", "BEAMDROP_MAX_STORAGE", maxStorageStr)
+	envStr("max-upload-size", "BEAMDROP_MAX_UPLOAD_SIZE", maxUploadSizeStr)
 	envStr("trusted-proxies", "BEAMDROP_TRUSTED_PROXIES", trustedProxies)
 	envStr("jwt-secret", "BEAMDROP_JWT_SECRET", jwtSecret)
 	envBool("disable-csp", "BEAMDROP_DISABLE_CSP", disableCSP)
@@ -178,6 +181,12 @@ func main() {
 	maxStorage, err := parseByteSize(*maxStorageStr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: invalid -max-storage value %q: %v\n", *maxStorageStr, err)
+		os.Exit(1)
+	}
+
+	maxUploadSize, err := parseByteSize(*maxUploadSizeStr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: invalid -max-upload-size value %q: %v\n", *maxUploadSizeStr, err)
 		os.Exit(1)
 	}
 
@@ -228,6 +237,7 @@ func main() {
 		ShutdownTimeout:    *shutdownTimeout,
 		DBPath:             *dbPath,
 		MaxStorage:         maxStorage,
+		MaxUploadSize:      maxUploadSize,
 		TrustedProxies:     *trustedProxies,
 		JWTSecret:          *jwtSecret,
 		DisableCSP:         *disableCSP,

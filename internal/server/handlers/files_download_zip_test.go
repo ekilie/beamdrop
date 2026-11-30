@@ -47,7 +47,7 @@ func TestDownload_DirectoryStreamsZIP(t *testing.T) {
 		t.Fatalf("failed to create nested file: %v", err)
 	}
 
-	handler := NewFileHandler(sharedDir)
+	handler := NewFileHandler(sharedDir, 0)
 	req := httptest.NewRequest(http.MethodGet, "/download?file=folder", nil)
 	rec := httptest.NewRecorder()
 

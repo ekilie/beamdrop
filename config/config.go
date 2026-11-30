@@ -12,9 +12,9 @@ const (
 
 	ConfigDirName = ".beamdrop"
 
-	// MaxUploadSize defines the maximum upload file size (500MB by default)
-	MaxUploadSize int64 = 5000 * 1024 * 1024 // 5GB in bytes //TODO: Will fix this,
-	//  probably also should user should set this via a flag
+	// MaxUploadSize defines the default maximum upload file size (5GB).
+	// It can be overridden with -max-upload-size or BEAMDROP_MAX_UPLOAD_SIZE.
+	MaxUploadSize int64 = 5000 * 1024 * 1024
 
 	MultipartFormMaxMemory int64 = 10 << 30 // 10GB in bytes, for parsing multipart forms
 )
@@ -72,6 +72,7 @@ type Flags struct {
 	ShutdownTimeout    time.Duration // Graceful shutdown timeout (default 30s)
 	DBPath             string        // Path to database file (default: <sharedDir>/.beamdrop/beamdrop.db)
 	MaxStorage         int64         // Maximum total storage in bytes (0 = unlimited)
+	MaxUploadSize      int64         // Default maximum upload size in bytes (0 = use default)
 	TrustedProxies     string        // Comma-separated list of trusted proxy IPs/CIDRs
 	JWTSecret          string        // Explicit JWT signing secret (min 32 bytes; empty = auto-generate and persist)
 	DisableCSP         bool          // Skip setting Content-Security-Policy header

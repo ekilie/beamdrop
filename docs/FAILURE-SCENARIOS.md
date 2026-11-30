@@ -21,8 +21,13 @@ Beamdrop uses an **atomic write** strategy for all uploads (see `pkg/storage/ato
 
 1. Data is written to a temporary file (prefixed `.beamdrop_tmp_`) in the same directory as the target.
 2. The temporary file is flushed to disk with `fsync`.
-3. The temporary file is atomically renamed to the final path (POSIX `rename(2)`).
+3. The temporary file is atomically renamed to the final path (`os.Rename`).
 4. The parent directory metadata is synced.
+
+The temporary file is created in the same directory as the target, so the
+rename always stays on the same volume. This matters on Windows: `os.Rename`
+is atomic on Windows too when both paths are on the same volume, just as it is
+on POSIX filesystems.
 
 **If the server crashes at any point during this process:**
 
@@ -36,7 +41,7 @@ Beamdrop uses an **atomic write** strategy for all uploads (see `pkg/storage/ato
 
 ### Why Files Are Never Corrupted
 
-Because `AtomicWriteFile` writes to a temporary file first and only renames after a successful `fsync`, a crash can never leave a **partially written target file** on disk. The rename operation is atomic on POSIX systems the file either appears in full or not at all.
+Because `AtomicWriteFile` writes to a temporary file first and only renames after a successful `fsync`, a crash can never leave a **partially written target file** on disk. The rename operation is atomic on POSIX filesystems and on Windows when both paths are on the same volume. Because the temp file is created in the target's directory, the file either appears in full or not at all.
 
 ---
 
@@ -44,7 +49,7 @@ Because `AtomicWriteFile` writes to a temporary file first and only renames afte
 
 ### Expected Behavior
 
-File deletion (trash) uses `os.Rename` to move the file from its source path into `.beamdrop_trash/` (see `beam/server/handlers/file_operations.go`). Rename is atomic on POSIX filesystems.
+File deletion (trash) uses `os.Rename` to move the file from its source path into `.beamdrop_trash/` (see `beam/server/handlers/file_operations.go`). Both paths are normally on the same volume, where rename is atomic on POSIX filesystems and on Windows.
 
 **If the server crashes:**
 
@@ -195,7 +200,7 @@ SQLite uses file-level locking. If another process holds a lock:
 | **No partial files**         | Atomic write (temp file → `fsync` → `rename`).                                                       |
 | **No silent corruption**     | `fsync` flushes data to durable storage before rename. S3 API uploads support MD5 ETag verification. |
 | **Crash-safe uploads**       | Incomplete uploads leave only temp files, which are cleaned up on restart.                           |
-| **Crash-safe deletes**       | `os.Rename` is atomic the file is either in the original location or in trash, never lost.           |
+| **Crash-safe deletes**       | `os.Rename` is atomic on the same volume; the file is either in the original location or in trash, never lost. |
 | **Concurrent access safety** | The S3 API layer uses per-object read/write locks (`pkg/storage/locks.go`) with 30-second timeouts.  |
 
 ### Database (Metadata)

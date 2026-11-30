@@ -968,7 +968,7 @@ Step 5: rename()         →     .beamdrop_tmp_abc123 → beach.jpg  (ATOMIC!)
 Step 6: fsync(directory) →     Directory entry persisted
 ```
 
-**Why rename is atomic:** On POSIX systems (Linux, macOS), `os.Rename` within the same filesystem is a single atomic operation. At no point is the file in a half-written state. Either you see the old file or the new file never something in between.
+**Why rename is atomic:** On POSIX systems (Linux, macOS), `os.Rename` within the same filesystem is a single atomic operation. The same is true on Windows when both paths are on the same volume. At no point is the file in a half-written state. Either you see the old file or the new file, never something in between. `AtomicWriter` creates its temp file in the target directory, which guarantees both paths are on the same volume.
 
 ### Key Methods
 

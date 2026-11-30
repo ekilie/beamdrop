@@ -83,7 +83,14 @@ func (aw *AtomicWriter) Commit() error {
 		return fmt.Errorf("failed to close temp file: %w", err)
 	}
 
-	// Step 3: Atomic rename (this is atomic on POSIX systems)
+	// Step 3: Atomically replace the target with the temp file.
+	// os.Rename replaces an existing target on all supported platforms. It is
+	// atomic on POSIX filesystems and on Windows when both paths are on the
+	// same volume. NewAtomicWriter creates the temp file in the target
+	// directory, so both paths are always on the same volume.
+	//
+	// Do not remove the target before renaming: that would make the replace
+	// non-atomic and could leave the target missing if the process crashes.
 	if err := os.Rename(tempPath, aw.targetPath); err != nil {
 		os.Remove(tempPath)
 		return fmt.Errorf("failed to rename temp file: %w", err)

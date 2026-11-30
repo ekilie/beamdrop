@@ -235,7 +235,26 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Serve the file or directory
-	fullPath := filepath.Join(h.sharedDir, link.Path)
+	basePath, err := ResolvePath(h.sharedDir, link.Path)
+	if err != nil {
+		slog.Error("Invalid share path", "path", link.Path, "error", err)
+		sendJSONError(w, "File or folder not found", http.StatusNotFound)
+		return
+	}
+
+	// Allow downloading a specific entry inside a shared directory.
+	requestedPath := link.Path
+	fullPath := basePath
+	if fileParam := strings.TrimSpace(r.URL.Query().Get("file")); fileParam != "" {
+		childPath, err := ResolvePath(h.sharedDir, fileParam)
+		if err != nil || !isPathWithin(basePath, childPath) {
+			slog.Warn("Refusing out-of-share file path", "path", fileParam)
+			sendJSONError(w, "Invalid file path", http.StatusBadRequest)
+			return
+		}
+		requestedPath = fileParam
+		fullPath = childPath
+	}
 
 	fileInfo, err := os.Stat(fullPath)
 	if err != nil {
@@ -245,6 +264,19 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if fileInfo.IsDir() {
+		// Download the whole directory as a ZIP archive.
+		if r.URL.Query().Get("mode") == "download" {
+			n, err := streamDirectoryAsZIP(w, fullPath, requestedPath)
+			if err != nil {
+				slog.Error("Failed to stream shared directory as ZIP", "path", requestedPath, "error", err)
+				sendJSONError(w, "Failed to create ZIP", http.StatusInternalServerError)
+				return
+			}
+			recordDownloadMetrics(n)
+			slog.Info("Shared directory downloaded as ZIP", "token", token, "path", requestedPath)
+			return
+		}
+
 		// For directories, return file listing
 		files, err := os.ReadDir(fullPath)
 		if err != nil {
@@ -280,19 +312,19 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 		switch mode {
 		case "download":
 			// Force download with attachment header
-			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filepath.Base(link.Path)))
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filepath.Base(requestedPath)))
 			http.ServeFile(w, r, fullPath)
 		case "inline":
 			// Serve file inline for preview embedding
-			w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", filepath.Base(link.Path)))
+			w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", filepath.Base(requestedPath)))
 			http.ServeFile(w, r, fullPath)
 		default:
 			// Default: return file metadata as JSON for the preview page
 			contentType := detectContentType(fullPath)
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]any{
-				"path":        link.Path,
-				"name":        filepath.Base(link.Path),
+				"path":        requestedPath,
+				"name":        filepath.Base(requestedPath),
 				"size":        FormatFileSize(fileInfo.Size()),
 				"sizeBytes":   fileInfo.Size(),
 				"contentType": contentType,
@@ -357,7 +389,19 @@ func (h *ShareableLinkHandler) DownloadRaw(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if fileInfo.IsDir() {
-		sendJSONError(w, "Cannot download a directory", http.StatusBadRequest)
+		// Increment access count
+		if err := db.IncrementAccessCount(token); err != nil {
+			slog.Error("Failed to increment access count", "error", err)
+		}
+
+		n, err := streamDirectoryAsZIP(w, fullPath, link.Path)
+		if err != nil {
+			slog.Error("Failed to stream shared directory as ZIP", "path", link.Path, "error", err)
+			return
+		}
+		recordDownloadMetrics(n)
+
+		slog.Info("Shareable link downloaded as ZIP", "token", token, "path", link.Path)
 		return
 	}
 

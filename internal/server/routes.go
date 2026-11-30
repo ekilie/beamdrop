@@ -54,7 +54,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("/api/logs", handlers.LogsHandler())
 
 	// File handlers
-	fileHandler := handlers.NewFileHandler(s.sharedDir)
+	fileHandler := handlers.NewFileHandler(s.sharedDir, s.flags.MaxUploadSize)
 	fileOpsHandler := handlers.NewFileOperationsHandler(s.sharedDir)
 
 	// Presigned URL downloads (public   no auth)
@@ -81,7 +81,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("/api/shares/list", shareLinkHandler.List)
 	s.mux.HandleFunc("/api/shares/delete", shareLinkHandler.Delete)
 	s.mux.HandleFunc("/api/shares/download/", shareLinkHandler.DownloadRaw) // Raw download API endpoint
-	s.mux.HandleFunc("/api/shares/access/", shareLinkHandler.Access)         // Public access API endpoint
+	s.mux.HandleFunc("/api/shares/access/", shareLinkHandler.Access)        // Public access API endpoint
 
 	// S3-like API endpoints
 	s.setupS3APIRoutes()

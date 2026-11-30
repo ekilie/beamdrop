@@ -131,6 +131,8 @@ func main() {
 	rateLimit := flag.Int("rate-limit", 100, "General rate limit in requests/min per IP (0 = disabled)")
 	shutdownTimeout := flag.Duration("shutdown-timeout", 30*time.Second, "Graceful shutdown timeout")
 	maxStorageStr := flag.String("max-storage", "0", "Maximum total storage, e.g. 500MB, 10GB, 1TB (0 = unlimited)")
+	maxUploadSizeStr := flag.String("max-upload-size", "0", "Maximum upload size, e.g. 500MB, 10GB, 1TB ")
+
 	trustedProxies := flag.String("trusted-proxies", "", "Comma-separated list of trusted proxy IPs/CIDRs for X-Forwarded-For (empty = trust direct connection only)")
 	jwtSecret := flag.String("jwt-secret", "", "JWT signing secret (min 32 bytes; empty = auto-generate and persist to <dir>/.beamdrop/jwt_secret)")
 	disableCSP := flag.Bool("disable-csp", false, "Disable Content-Security-Policy header (useful behind CDN/proxy like Cloudflare)")
@@ -181,6 +183,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	maxUploadSize, err := parseByteSize(*maxUploadSizeStr)
+	if err != nil {
+		fmt.Fprint(os.Stderr, "Error: invalid -max-upload-size value %q: %v\n", *maxUploadSizeStr, err)
+	}
+
 	// Validate max-storage does not exceed the device's disk capacity
 	if maxStorage > 0 {
 		disk := system.GetDiskUsage(*sharedDir)
@@ -228,6 +235,7 @@ func main() {
 		ShutdownTimeout:    *shutdownTimeout,
 		DBPath:             *dbPath,
 		MaxStorage:         maxStorage,
+		MaxUploadSize:      maxUploadSize,
 		TrustedProxies:     *trustedProxies,
 		JWTSecret:          *jwtSecret,
 		DisableCSP:         *disableCSP,
@@ -251,7 +259,6 @@ func main() {
 	srv := server.New(*sharedDir, flags)
 
 	err = config.CreateTrashBin(*sharedDir)
-
 	if err != nil {
 		logger.Fatal("Failed to create trash bin", "error", err)
 	}

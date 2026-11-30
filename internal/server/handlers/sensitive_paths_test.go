@@ -138,7 +138,7 @@ func TestListFiles_HidesSensitiveEntries(t *testing.T) {
 		t.Fatalf("mkdir .beamdrop_trash: %v", err)
 	}
 
-	handler := NewFileHandler(sharedDir)
+	handler := NewFileHandler(sharedDir, 0)
 	req := httptest.NewRequest(http.MethodGet, "/files?path=", nil)
 	rec := httptest.NewRecorder()
 	handler.ListFiles(rec, req)
@@ -181,7 +181,7 @@ func TestDownload_RejectsSensitiveFile(t *testing.T) {
 		t.Fatalf("write jwt_secret: %v", err)
 	}
 
-	handler := NewFileHandler(sharedDir)
+	handler := NewFileHandler(sharedDir, 0)
 
 	cases := []string{
 		".beamdrop/jwt_secret",

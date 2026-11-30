@@ -251,6 +251,7 @@ BEAMDROP_PASSWORD=your-secret-password
 BEAMDROP_LOG_LEVEL=info
 BEAMDROP_RATE_LIMIT=100
 BEAMDROP_MAX_STORAGE=0
+BEAMDROP_MAX_UPLOAD_SIZE=5GB
 BEAMDROP_API_AUTH=true
 BEAMDROP_QR=false
 BEAMDROP_ALLOWED_ORIGINS=https://example.com
@@ -262,6 +263,7 @@ BEAMDROP_ALLOWED_ORIGINS=https://example.com
 | `BEAMDROP_PASSWORD`        | _(none)_ | Enable password authentication                                      |
 | `BEAMDROP_LOG_LEVEL`       | `info`   | Log level: `debug`, `info`, `warn`, `error`                         |
 | `BEAMDROP_RATE_LIMIT`      | `100`    | Requests/min per IP (`0` = disabled)                                |
+| `BEAMDROP_MAX_UPLOAD_SIZE` | `0`      | Max upload size, e.g. 500MB, 10GB, 1TB (`0` = use default 5GB)      |
 | `BEAMDROP_API_AUTH`        | _(off)_  | Set to `true` to enable S3 API key auth                             |
 | `BEAMDROP_QR`              | `false`  | Set to `true` to print startup QR code                              |
 | `BEAMDROP_ALLOWED_ORIGINS` | _(none)_ | Comma-separated CORS origins                                        |
@@ -330,6 +332,7 @@ A pre-built Grafana dashboard is available at [`docs/grafana-dashboard.json`](do
 | `-db-path`         | Path to database file or directory (directory auto-appends `beamdrop.db`) | `~/.beamdrop/beamdrop.db` |
 | `-rate-limit`      | Rate limit in requests/min per IP (0 = disabled)                          | 100                       |
 | `-max-storage`     | Maximum total storage, e.g. 500MB, 10GB, 1TB (0 = unlimited)              | 0                         |
+| `-max-upload-size` | Maximum upload size, e.g. 500MB, 10GB, 1TB (0 = use default 5GB)           | 0                         |
 | `-log-level`       | Log level: debug, info, warn, error                                       | info                      |
 | `-qr`              | Enable QR code display                                                    | false                     |
 | `-v`               | Show version                                                              | -                         |

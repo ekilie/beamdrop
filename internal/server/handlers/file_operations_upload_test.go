@@ -40,7 +40,7 @@ func TestUpload_RespectsCurrentPath(t *testing.T) {
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	rec := httptest.NewRecorder()
 
-	handler := NewFileHandler(sharedDir)
+	handler := NewFileHandler(sharedDir, 0)
 	handler.Upload(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -52,6 +52,40 @@ func TestUpload_RespectsCurrentPath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(sharedDir, "note.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected no file at root, got err: %v", err)
+	}
+}
+
+func TestUpload_RespectsConfiguredMaxUploadSize(t *testing.T) {
+	sharedDir := t.TempDir()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", "too-big.txt")
+	if err != nil {
+		t.Fatalf("failed to create file part: %v", err)
+	}
+	if _, err := part.Write([]byte("this content is larger than the configured limit")); err != nil {
+		t.Fatalf("failed to write file part: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("failed to close multipart writer: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/upload", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+
+	handler := NewFileHandler(sharedDir, 8)
+	handler.Upload(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected status 413, got %d (body: %s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "File too large") {
+		t.Fatalf("expected file-too-large error, got: %s", rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(sharedDir, "too-big.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected rejected upload not to create a file, got err: %v", err)
 	}
 }
 

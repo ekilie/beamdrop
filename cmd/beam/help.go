@@ -35,6 +35,8 @@ Options:
     Path to database file or directory (default: ~/.beamdrop/beamdrop.db). If a directory is provided, beamdrop.db is appended automatically
   -max-storage string
 		Maximum total storage, e.g. 500MB, 10GB, 1TB (0 = unlimited)
+  -max-upload-size string
+		Maximum upload size, e.g. 500MB, 10GB, 1TB (0 = use default 5GB)
   -shutdown-timeout duration
 		Graceful shutdown timeout for draining connections (default 30s)
   -jwt-secret string
@@ -67,6 +69,7 @@ Environment Variables:
     BEAMDROP_LOG_LEVEL        -log-level
     BEAMDROP_RATE_LIMIT       -rate-limit
     BEAMDROP_MAX_STORAGE      -max-storage
+    BEAMDROP_MAX_UPLOAD_SIZE  -max-upload-size  (0 = use default 5GB)
     BEAMDROP_SHUTDOWN_TIMEOUT -shutdown-timeout (Go duration, e.g. "30s")
     BEAMDROP_JWT_SECRET        -jwt-secret
     BEAMDROP_DISABLE_CSP      -disable-csp     ("true"/"1" to enable)

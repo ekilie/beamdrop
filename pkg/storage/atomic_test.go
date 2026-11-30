@@ -37,6 +37,44 @@ func TestAtomicWriter_Success(t *testing.T) {
     }
 }
 
+func TestAtomicWriter_ReplacesExistingTarget(t *testing.T) {
+    tmpDir := t.TempDir()
+    targetPath := filepath.Join(tmpDir, "test.txt")
+
+    if err := os.WriteFile(targetPath, []byte("old content"), 0644); err != nil {
+        t.Fatalf("Failed to create existing target: %v", err)
+    }
+
+    writer, err := NewAtomicWriter(targetPath)
+    if err != nil {
+        t.Fatalf("Failed to create atomic writer: %v", err)
+    }
+
+    tempPath := writer.TempPath()
+
+    if _, err := writer.Write([]byte("new content")); err != nil {
+        t.Fatalf("Failed to write: %v", err)
+    }
+
+    if err := writer.Commit(); err != nil {
+        t.Fatalf("Failed to commit: %v", err)
+    }
+
+    // The target must be replaced, not left missing or partially written.
+    data, err := os.ReadFile(targetPath)
+    if err != nil {
+        t.Fatalf("Failed to read replaced target: %v", err)
+    }
+    if string(data) != "new content" {
+        t.Errorf("Content mismatch: got %q, want %q", data, "new content")
+    }
+
+    // The temp file must be gone after the rename.
+    if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+        t.Error("Temp file should be removed after commit")
+    }
+}
+
 func TestAtomicWriter_Abort(t *testing.T) {
     tmpDir := t.TempDir()
     targetPath := filepath.Join(tmpDir, "test.txt")

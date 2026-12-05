@@ -53,11 +53,26 @@ func (m *APIAuthMiddleware) Middleware(next http.Handler) http.Handler {
 
 		// Check for presigned URL token
 		if token := r.URL.Query().Get("token"); token != "" {
-			if m.verifyPresignedToken(r, token) {
-				next.ServeHTTP(w, r)
+			apiKey, ok := m.verifyPresignedToken(r, token)
+			if !ok {
+				errors.Forbidden("Invalid or expired presigned URL").WriteHTTPResponse(w)
 				return
 			}
-			errors.Forbidden("Invalid or expired presigned URL").WriteHTTPResponse(w)
+			// A presigned URL carries the authority of the key that signed
+			// it, never more: enforce that key's permissions and bucket
+			// scope exactly as for header-signed requests.
+			if !isMethodAllowed(apiKey.Permissions, r.Method) {
+				errors.Forbidden("API key does not have permission for this operation").WriteHTTPResponse(w)
+				return
+			}
+			if apiKey.BucketScope != "" {
+				if bucket, ok, _ := bucketForRequest(r); !ok || bucket != apiKey.BucketScope {
+					errors.Forbidden("API key is not allowed for this bucket").WriteHTTPResponse(w)
+					return
+				}
+			}
+			ctx := context.WithValue(r.Context(), reqctx.AccessKeyIDKey, apiKey.AccessKeyID)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 
@@ -156,10 +171,12 @@ func (m *APIAuthMiddleware) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func (m *APIAuthMiddleware) verifyPresignedToken(r *http.Request, token string) bool {
+// verifyPresignedToken checks a presigned query-string token and returns the
+// API key that signed it.
+func (m *APIAuthMiddleware) verifyPresignedToken(r *http.Request, token string) (*db.APIKey, bool) {
 	expiresStr := r.URL.Query().Get("expires")
 	if expiresStr == "" {
-		return false
+		return nil, false
 	}
 
 	// Parse expiration timestamp
@@ -169,7 +186,7 @@ func (m *APIAuthMiddleware) verifyPresignedToken(r *http.Request, token string) 
 		if ts, err := time.Parse("20060102T150405Z", expiresStr); err == nil {
 			expiresAt = ts
 		} else {
-			return false
+			return nil, false
 		}
 	} else {
 		expiresAt, _ = time.Parse(time.RFC3339, expiresStr)
@@ -177,14 +194,14 @@ func (m *APIAuthMiddleware) verifyPresignedToken(r *http.Request, token string) 
 
 	// Check if expired
 	if time.Now().After(expiresAt) {
-		return false
+		return nil, false
 	}
 
 	// Extract bucket and key from path
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/buckets/")
 	parts := strings.SplitN(path, "/", 2)
 	if len(parts) < 2 {
-		return false
+		return nil, false
 	}
 
 	bucket := parts[0]
@@ -193,23 +210,26 @@ func (m *APIAuthMiddleware) verifyPresignedToken(r *http.Request, token string) 
 	// Get the access key from query params
 	accessKeyID := r.URL.Query().Get("access_key")
 	if accessKeyID == "" {
-		return false
+		return nil, false
 	}
 
 	// Look up API key
 	apiKey, err := db.GetAPIKeyByAccessID(accessKeyID)
 	if err != nil || apiKey == nil {
-		return false
+		return nil, false
 	}
 
 	// Decrypt secret key for verification
 	secretKey, err := db.DecryptSecretKey(apiKey)
 	if err != nil {
-		return false
+		return nil, false
 	}
 
 	// Verify token
-	return crypto.VerifyPresignedToken(secretKey, r.Method, bucket, key, expiresAt, token)
+	if !crypto.VerifyPresignedToken(secretKey, r.Method, bucket, key, expiresAt, token) {
+		return nil, false
+	}
+	return apiKey, true
 }
 
 func isMethodAllowed(permissions, method string) bool {

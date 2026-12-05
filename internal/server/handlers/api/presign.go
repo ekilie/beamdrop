@@ -10,6 +10,7 @@ import (
 	"github.com/ekilie/beamdrop/internal"
 	"github.com/ekilie/beamdrop/pkg/db"
 	"github.com/ekilie/beamdrop/pkg/errors"
+	"github.com/ekilie/beamdrop/pkg/reqctx"
 	"github.com/ekilie/beamdrop/pkg/storage"
 )
 
@@ -85,8 +86,18 @@ func (h *PresignHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get the access_key_id from the request context (set by API auth middleware)
-	createdBy := r.Header.Get("X-Access-Key-Id") // You may need to adjust this
+	if storage.ValidateBucketName(req.Bucket) != nil {
+		errors.InvalidBucketName("Invalid bucket name").WriteHTTPResponse(w)
+		return
+	}
+	if storage.ValidateObjectKey(req.Key) != nil {
+		errors.InvalidObjectKey("Invalid object key").WriteHTTPResponse(w)
+		return
+	}
+
+	// The creator is the authenticated access key (set by the API auth
+	// middleware), never a client-supplied header.
+	createdBy := reqctx.GetAccessKeyID(r.Context())
 
 	var expiresIn *time.Duration
 	if req.ExpiresIn != nil && *req.ExpiresIn > 0 {

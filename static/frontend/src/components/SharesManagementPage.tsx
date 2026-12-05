@@ -1,27 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
-import {
-  Share2,
-  Trash2,
-  Copy,
-  Check,
-  RefreshCw,
-  ExternalLink,
-  Lock,
-  Calendar,
-  FileIcon,
-  FolderIcon,
-  Clock,
-  Download,
-} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -41,11 +22,50 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { buttonVariants } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/clipboard";
+import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
+import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
+import { ShowQr } from "@/components/watermelon/show-qr";
+import { ShareLinkDialog } from "./ShareLinkDialog";
+import {
+  CLICKABLE_ROW_CLASS,
+  DESTRUCTIVE_ITEM_CLASS,
+  DetailList,
+  DetailRow,
+  EmptyPanel,
+  IconAction,
+  InlineError,
+  OverflowMenu,
+  PageHeader,
+  QrCodeBlock,
+  ROW_ACTIONS_CLASS,
+  SHEET_CLASS,
+  SectionLabel,
+  SkeletonRows,
+  StatusBadge,
+  expiryStatus,
+  formatDate,
+  formatDateTime,
+  formatRelative,
+  openExternal,
+  rowKeyHandler,
+} from "@/components/management/ManagementKit";
 
 interface ShareableLink {
   id: number;
@@ -58,350 +78,386 @@ interface ShareableLink {
   isDir?: boolean;
 }
 
+const shareUrl = (token: string) => `${window.location.origin}/share/${encodeURIComponent(token)}`;
+const downloadUrl = (token: string) =>
+  `${window.location.origin}/api/shares/download/${encodeURIComponent(token)}`;
+const baseName = (path: string) => path.split("/").filter(Boolean).pop() || path;
+
 export function SharesManagementPage() {
   const [links, setLinks] = useState<ShareableLink[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [linkToDelete, setLinkToDelete] = useState<ShareableLink | null>(null);
-  const [copiedToken, setCopiedToken] = useState<string | null>(null);
-  const [copiedDownloadToken, setCopiedDownloadToken] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selected, setSelected] = useState<ShareableLink | null>(null);
+  const [qrFor, setQrFor] = useState<ShareableLink | null>(null);
+  const [toRevoke, setToRevoke] = useState<ShareableLink | null>(null);
 
   const fetchLinks = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(false);
     try {
-      setIsLoading(true);
       const response = await fetch("/api/shares/list");
-      if (!response.ok) throw new Error("Failed to fetch shareable links");
+      if (!response.ok) throw new Error("list failed");
       const data = await response.json();
-      setLinks(data || []);
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to fetch shareable links",
-        variant: "destructive",
-      });
+      setLinks(Array.isArray(data) ? data : []);
+    } catch {
+      setLoadError(true);
     } finally {
       setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchLinks();
+    void fetchLinks();
   }, [fetchLinks]);
 
-  const handleCopyLink = async (token: string) => {
+  const copyLink = async (link: ShareableLink, kind: "share" | "download" = "share") => {
     try {
-      const url = `${window.location.origin}/share/${token}`;
-      await navigator.clipboard.writeText(url);
-      setCopiedToken(token);
-      setTimeout(() => setCopiedToken(null), 2000);
-      toast({
-        title: "Copied",
-        description: "Shareable link copied to clipboard",
-      });
+      await copyText(kind === "share" ? shareUrl(link.token) : downloadUrl(link.token));
+      toast({ title: kind === "share" ? "Link copied" : "Download link copied" });
     } catch {
       toast({
-        title: "Error",
-        description: "Failed to copy to clipboard",
+        title: "Couldn't copy",
+        description: "The browser blocked clipboard access.",
         variant: "destructive",
       });
     }
   };
 
-  const handleCopyDownloadLink = async (token: string) => {
+  const revoke = async () => {
+    const link = toRevoke;
+    if (!link) return;
     try {
-      const url = `${window.location.origin}/api/shares/download/${token}`;
-      await navigator.clipboard.writeText(url);
-      setCopiedDownloadToken(token);
-      setTimeout(() => setCopiedDownloadToken(null), 2000);
-      toast({
-        title: "Copied",
-        description: "Download link copied to clipboard",
+      const response = await fetch(`/api/shares/delete?token=${encodeURIComponent(link.token)}`, {
+        method: "DELETE",
       });
+      if (!response.ok) throw new Error("delete failed");
+      toast({ title: "Share link revoked", description: baseName(link.path) });
+      setLinks((prev) => prev.filter((l) => l.id !== link.id));
+      if (selected?.id === link.id) setSelected(null);
     } catch {
-      toast({
-        title: "Error",
-        description: "Failed to copy to clipboard",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const handleOpenLink = (token: string) => {
-    window.open(`/share/${token}`, "_blank");
-  };
-
-  const handleDeleteLink = async () => {
-    if (!linkToDelete) return;
-
-    try {
-      const response = await fetch(
-        `/api/shares/delete?token=${linkToDelete.token}`,
-        {
-          method: "DELETE",
-        },
-      );
-
-      if (!response.ok) throw new Error("Failed to delete link");
-
-      toast({
-        title: "Success",
-        description: "Shareable link deleted successfully",
-      });
-
-      fetchLinks();
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to delete shareable link",
-        variant: "destructive",
-      });
+      toast({ title: "Couldn't revoke link", description: "Try again.", variant: "destructive" });
     } finally {
-      setDeleteDialogOpen(false);
-      setLinkToDelete(null);
+      setToRevoke(null);
     }
   };
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleString();
-  };
+  const rowMenu = (link: ShareableLink) => (
+    <>
+      <DropdownMenuItem onSelect={() => setSelected(link)}>
+        <ActionIcon.details size={16} />
+        Open details
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void copyLink(link)}>
+        <ActionIcon.copyLink size={16} />
+        Copy link
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void copyLink(link, "download")}>
+        <ActionIcon.download size={16} />
+        Copy download link
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => setQrFor(link)}>
+        <ActionIcon.preview size={16} />
+        Show QR code
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => openExternal(shareUrl(link.token))}>
+        <ActionIcon.openExternal size={16} />
+        Open link
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem className={DESTRUCTIVE_ITEM_CLASS} onSelect={() => setToRevoke(link)}>
+        <ActionIcon.delete size={16} />
+        Revoke
+      </DropdownMenuItem>
+    </>
+  );
 
-  const formatExpiry = (expiresAt?: string) => {
-    if (!expiresAt) return null;
-    const expDate = new Date(expiresAt);
-    const now = new Date();
-    if (expDate < now) return { label: "Expired", detail: formatDate(expiresAt), expired: true };
-
-    const diff = expDate.getTime() - now.getTime();
-    const hours = Math.floor(diff / 3600000);
-    const days = Math.floor(hours / 24);
-
-    let label: string;
-    if (days > 0) {
-      label = `${days}d ${hours % 24}h left`;
-    } else if (hours > 0) {
-      label = `${hours}h left`;
-    } else {
-      const mins = Math.floor(diff / 60000);
-      label = `${mins}m left`;
-    }
-    return { label, detail: formatDate(expiresAt), expired: false };
-  };
-
-  const isExpired = (expiresAt?: string) => {
-    if (!expiresAt) return false;
-    return new Date(expiresAt) < new Date();
-  };
-
-  const getFileName = (path: string) => {
-    return path.split("/").pop() || path;
-  };
+  const newLinkButton = (
+    <AnimateIcon animateOnHover asChild>
+      <Button onClick={() => setCreateOpen(true)}>
+        <ActionIcon.create size={16} />
+        New share link
+      </Button>
+    </AnimateIcon>
+  );
 
   return (
-    <div className="p-6 space-y-6 animate-fade-in">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-3xl font-bold font-mono uppercase tracking-wide">
-            Shareable Links
-          </h1>
-          <p className="text-muted-foreground mt-1">
-            Manage your shared files and folders
-          </p>
-        </div>
-        <Button
-          onClick={fetchLinks}
-          variant="outline"
-          size="sm"
-          className="gap-2"
-        >
-          <RefreshCw className="w-4 h-4" />
-          Refresh
-        </Button>
-      </div>
+    <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 animate-fade-in">
+      <PageHeader
+        icon={PlaceIcon.shares}
+        title="Shared links"
+        description="Links you've handed out to files and folders. Revoke any of them at any time."
+        meta={
+          !isLoading && links.length > 0 ? (
+            <span className="font-mono text-xs text-muted-foreground">{links.length}</span>
+          ) : null
+        }
+        primary={newLinkButton}
+        overflow={
+          <DropdownMenuItem onSelect={() => void fetchLinks()}>
+            <ActionIcon.refresh size={16} />
+            Refresh
+          </DropdownMenuItem>
+        }
+      />
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Share2 className="w-5 h-5" />
-            Active Shares
-          </CardTitle>
-          <CardDescription>
-            {links.length} shareable link{links.length !== 1 ? "s" : ""}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <div className="flex items-center justify-center py-8">
-              <RefreshCw className="w-6 h-6 animate-spin text-muted-foreground" />
-            </div>
-          ) : links.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              <Share2 className="w-12 h-12 mx-auto mb-4 opacity-50" />
-              <p>No shareable links yet</p>
-              <p className="text-sm mt-2">
-                Share files from the file browser to create links
-              </p>
-            </div>
-          ) : (
-            <div className="border rounded-lg overflow-hidden">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="font-mono uppercase">Path</TableHead>
-                    <TableHead className="font-mono uppercase text-center">
-                      Status
-                    </TableHead>
-                    <TableHead className="font-mono uppercase text-center hidden md:table-cell">
-                      Access Count
-                    </TableHead>
-                    <TableHead className="font-mono uppercase hidden lg:table-cell">
-                      Created
-                    </TableHead>
-                    <TableHead className="font-mono uppercase text-right">
-                      Actions
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {links.map((link) => {
-                    const expiry = formatExpiry(link.expiresAt);
+      {loadError && <InlineError message="Couldn't load share links." onRetry={() => void fetchLinks()} />}
+
+      {!isLoading && !loadError && links.length === 0 ? (
+        <EmptyPanel
+          icon={PlaceIcon.shares}
+          title="No share links yet"
+          body="Create a link to send a file or folder to anyone, with an optional password and expiry."
+          action={newLinkButton}
+        />
+      ) : (
+        !loadError && (
+          <div className="overflow-hidden rounded-lg border border-border bg-card">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Target</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="hidden text-right md:table-cell">Opens</TableHead>
+                  <TableHead className="hidden sm:table-cell">Expires</TableHead>
+                  <TableHead className="hidden lg:table-cell">Created</TableHead>
+                  <TableHead className="w-24">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {isLoading ? (
+                  <SkeletonRows columns={6} />
+                ) : (
+                  links.map((link) => {
+                    const TargetIcon = link.isDir ? ActionIcon.newFolder : PlaceIcon.files;
                     return (
-                    <TableRow key={link.id}>
-                      <TableCell>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <div className="flex items-center gap-2 cursor-default">
-                              {link.isDir ? (
-                                <FolderIcon className="w-4 h-4 text-primary flex-shrink-0" />
-                              ) : (
-                                <FileIcon className="w-4 h-4 text-muted-foreground flex-shrink-0" />
-                              )}
-                              <span className="font-mono truncate max-w-[200px] sm:max-w-xs md:max-w-sm">
-                                {getFileName(link.path)}
-                              </span>
-                            </div>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p className="font-mono text-xs">{link.path}</p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </TableCell>
-                      <TableCell className="text-center">
-                        <div className="flex flex-wrap gap-1 justify-center">
-                          {link.hasPassword && (
-                            <Badge variant="secondary" className="gap-1">
-                              <Lock className="w-3 h-3" />
-                              <span className="hidden sm:inline">Password</span>
-                            </Badge>
-                          )}
-                          {expiry && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Badge
-                                  variant={expiry.expired ? "destructive" : "default"}
-                                  className="gap-1 cursor-default"
-                                >
-                                  {expiry.expired ? (
-                                    <Calendar className="w-3 h-3" />
-                                  ) : (
-                                    <Clock className="w-3 h-3" />
-                                  )}
-                                  <span className="hidden sm:inline">
-                                    {expiry.label}
-                                  </span>
-                                </Badge>
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                <p className="text-xs">{expiry.detail}</p>
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                          {!link.hasPassword && !expiry && (
-                            <Badge variant="outline" className="gap-1 text-muted-foreground">
-                              Public
-                            </Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-center font-mono hidden md:table-cell">
-                        {link.accessCount}
-                      </TableCell>
-                      <TableCell className="font-mono text-sm text-muted-foreground hidden lg:table-cell">
-                        {formatDate(link.createdAt)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleCopyLink(link.token)}
-                            title="Copy share link"
-                          >
-                            {copiedToken === link.token ? (
-                              <Check className="w-4 h-4 text-green-500" />
-                            ) : (
-                              <Copy className="w-4 h-4" />
+                      <TableRow
+                        key={link.id}
+                        tabIndex={0}
+                        className={CLICKABLE_ROW_CLASS}
+                        onClick={() => setSelected(link)}
+                        onKeyDown={rowKeyHandler(
+                          () => setSelected(link),
+                          () => setToRevoke(link),
+                        )}
+                        aria-label={`Share link for ${link.path}`}
+                      >
+                        <TableCell className="max-w-0 w-full">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <TargetIcon size={16} className="shrink-0 text-muted-foreground" />
+                            <span className="truncate font-medium" title={link.path}>
+                              {baseName(link.path)}
+                            </span>
+                            {link.hasPassword && (
+                              <ActionIcon.protect
+                                size={14}
+                                className="shrink-0 text-muted-foreground"
+                                aria-label="Password protected"
+                              />
                             )}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleCopyDownloadLink(link.token)}
-                            title="Copy download link"
-                          >
-                            {copiedDownloadToken === link.token ? (
-                              <Check className="w-4 h-4 text-green-500" />
-                            ) : (
-                              <Download className="w-4 h-4" />
-                            )}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleOpenLink(link.token)}
-                            title="Open link"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => {
-                              setLinkToDelete(link);
-                              setDeleteDialogOpen(true);
-                            }}
-                            title="Delete link"
-                          >
-                            <Trash2 className="w-4 h-4 text-destructive" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge status={expiryStatus(link.expiresAt)} />
+                        </TableCell>
+                        <TableCell className="hidden text-right font-mono text-xs md:table-cell">
+                          {link.accessCount}
+                        </TableCell>
+                        <TableCell
+                          className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground sm:table-cell"
+                          title={link.expiresAt ? formatDateTime(link.expiresAt) : undefined}
+                        >
+                          {link.expiresAt ? formatRelative(link.expiresAt) : "Never"}
+                        </TableCell>
+                        <TableCell className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground lg:table-cell">
+                          {formatDate(link.createdAt)}
+                        </TableCell>
+                        <TableCell>
+                          <div className={ROW_ACTIONS_CLASS}>
+                            <IconAction
+                              label="Copy link"
+                              icon={ActionIcon.copyLink}
+                              onClick={() => void copyLink(link)}
+                            />
+                            <OverflowMenu label={`More actions for ${baseName(link.path)}`} size="icon-sm">
+                              {rowMenu(link)}
+                            </OverflowMenu>
+                          </div>
+                        </TableCell>
+                      </TableRow>
                     );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        )
+      )}
 
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      {/* Detail panel */}
+      <Sheet open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
+        <SheetContent side="right" className={SHEET_CLASS}>
+          {selected && (
+            <>
+              <SheetHeader className="space-y-1 border-b border-border p-5 pr-12 text-left">
+                <SheetTitle className="truncate" title={selected.path}>
+                  {baseName(selected.path)}
+                </SheetTitle>
+                <SheetDescription className="truncate font-mono text-xs" title={selected.path}>
+                  {selected.path}
+                </SheetDescription>
+              </SheetHeader>
+
+              <div className="flex-1 space-y-6 p-5">
+                <section>
+                  <SectionLabel>Share link</SectionLabel>
+                  <div className="flex gap-2">
+                    <Input
+                      readOnly
+                      value={shareUrl(selected.token)}
+                      aria-label="Share link"
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="font-mono text-[13px]"
+                    />
+                    <CopyConfirmButton value={shareUrl(selected.token)} label="Copy link" iconOnly size="icon" />
+                    <AnimateIcon animateOnHover asChild>
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        aria-label="Open link"
+                        title="Open link"
+                        onClick={() => openExternal(shareUrl(selected.token))}
+                      >
+                        <ActionIcon.openExternal size={16} />
+                      </Button>
+                    </AnimateIcon>
+                  </div>
+                  <div className="mt-3">
+                    <ShowQr value={shareUrl(selected.token)} />
+                  </div>
+                </section>
+
+                <section>
+                  <SectionLabel>Direct download</SectionLabel>
+                  <div className="flex gap-2">
+                    <Input
+                      readOnly
+                      value={downloadUrl(selected.token)}
+                      aria-label="Direct download link"
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="font-mono text-[13px]"
+                    />
+                    <CopyConfirmButton
+                      value={downloadUrl(selected.token)}
+                      label="Copy download link"
+                      iconOnly
+                      size="icon"
+                    />
+                  </div>
+                </section>
+
+                <section>
+                  <SectionLabel>Details</SectionLabel>
+                  <DetailList>
+                    <DetailRow label="Status">
+                      <StatusBadge status={expiryStatus(selected.expiresAt)} />
+                    </DetailRow>
+                    <DetailRow label="Expires" mono>
+                      {selected.expiresAt ? (
+                        <>
+                          {formatDateTime(selected.expiresAt)}
+                          <span className="block text-xs text-muted-foreground">
+                            {formatRelative(selected.expiresAt)}
+                          </span>
+                        </>
+                      ) : (
+                        "Never"
+                      )}
+                    </DetailRow>
+                    <DetailRow label="Password">
+                      {selected.hasPassword ? (
+                        <Badge variant="info">
+                          <ActionIcon.protect size={12} />
+                          Required
+                        </Badge>
+                      ) : (
+                        <span className="text-muted-foreground">None</span>
+                      )}
+                    </DetailRow>
+                    <DetailRow label="Opens" mono>
+                      {selected.accessCount}
+                    </DetailRow>
+                    <DetailRow label="Created" mono>
+                      {formatDateTime(selected.createdAt)}
+                    </DetailRow>
+                  </DetailList>
+                </section>
+              </div>
+
+              <div className="border-t border-border p-5">
+                <AnimateIcon animateOnHover asChild>
+                  <Button
+                    variant="outline"
+                    className="w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() => setToRevoke(selected)}
+                  >
+                    <ActionIcon.delete size={16} />
+                    Revoke link
+                  </Button>
+                </AnimateIcon>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+
+      {/* QR quick view */}
+      <Dialog open={!!qrFor} onOpenChange={(o) => !o && setQrFor(null)}>
+        <DialogContent className="sm:max-w-xs">
+          {qrFor && (
+            <>
+              <DialogHeader>
+                <DialogTitle>QR code</DialogTitle>
+                <DialogDescription className="truncate font-mono text-xs" title={qrFor.path}>
+                  {baseName(qrFor.path)}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="grid place-items-center gap-3">
+                <QrCodeBlock value={shareUrl(qrFor.token)} />
+                <CopyConfirmButton value={shareUrl(qrFor.token)} label="Copy link" className="w-full" />
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <ShareLinkDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        fileName=""
+        currentPath="."
+        onCreated={() => void fetchLinks()}
+      />
+
+      <AlertDialog open={!!toRevoke} onOpenChange={(o) => !o && setToRevoke(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Shareable Link</AlertDialogTitle>
+            <AlertDialogTitle>Revoke share link?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete this shareable link for{" "}
-              <span className="font-semibold">{linkToDelete?.path}</span>? This
-              action cannot be undone and the link will no longer be accessible.
+              Anyone with the link to{" "}
+              <span className="font-mono text-foreground">{toRevoke?.path}</span> will lose access immediately.
+              This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleDeleteLink}
-              className="bg-destructive text-destructive-foreground"
+              className={buttonVariants({ variant: "destructive" })}
+              onClick={() => void revoke()}
             >
-              Delete
+              Revoke
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

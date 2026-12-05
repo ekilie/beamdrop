@@ -1,18 +1,7 @@
-import { useState, useEffect, useCallback } from "react";
-import {
-  Key,
-  Plus,
-  Trash2,
-  Copy,
-  Check,
-  AlertTriangle,
-  Shield,
-  RefreshCw,
-  BookOpen,
-} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { AnimateIcon } from "@animate-ui/react/icons";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -32,8 +21,41 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { toast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/clipboard";
+import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
+import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { CreateApiKeyDialog } from "./CreateApiKeyDialog";
+import {
+  CLICKABLE_ROW_CLASS,
+  DESTRUCTIVE_ITEM_CLASS,
+  DetailList,
+  DetailRow,
+  EmptyPanel,
+  IconAction,
+  InlineError,
+  OverflowMenu,
+  PageHeader,
+  ROW_ACTIONS_CLASS,
+  SHEET_CLASS,
+  SectionLabel,
+  SkeletonRows,
+  StatusBadge,
+  type Status,
+  expiryStatus,
+  formatDate,
+  formatDateTime,
+  formatRelative,
+  rowKeyHandler,
+} from "@/components/management/ManagementKit";
 
 interface ApiKey {
   id: number;
@@ -47,379 +69,324 @@ interface ApiKey {
   disabled: boolean;
 }
 
+const keyStatus = (key: ApiKey): Status => (key.disabled ? "disabled" : expiryStatus(key.expiresAt));
+
+function formatPermissions(permissions?: string) {
+  const normalized = (permissions || "").trim().toLowerCase();
+  if (normalized === "read") return "Read only";
+  if (normalized === "write") return "Write only";
+  return "Read and write";
+}
+
 export function ApiKeysPage() {
   const navigate = useNavigate();
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [keyToDelete, setKeyToDelete] = useState<ApiKey | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selected, setSelected] = useState<ApiKey | null>(null);
+  const [toRevoke, setToRevoke] = useState<ApiKey | null>(null);
 
   const fetchKeys = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(false);
     try {
-      setIsLoading(true);
       const response = await fetch("/api/v1/keys");
-      if (!response.ok) throw new Error("Failed to fetch keys");
+      if (!response.ok) throw new Error("list failed");
       const data = await response.json();
       setKeys(data.keys || []);
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to fetch API keys",
-        variant: "destructive",
-      });
+    } catch {
+      setLoadError(true);
     } finally {
       setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchKeys();
+    void fetchKeys();
   }, [fetchKeys]);
 
-  const handleCopyKey = async (accessKeyId: string) => {
+  const copyKeyId = async (key: ApiKey) => {
     try {
-      await navigator.clipboard.writeText(accessKeyId);
-      setCopiedId(accessKeyId);
-      setTimeout(() => setCopiedId(null), 2000);
-      toast({
-        title: "Copied",
-        description: "Access key ID copied to clipboard",
-      });
+      await copyText(key.accessKeyId);
+      toast({ title: "Access key ID copied" });
     } catch {
       toast({
-        title: "Error",
-        description: "Failed to copy to clipboard",
+        title: "Couldn't copy",
+        description: "The browser blocked clipboard access.",
         variant: "destructive",
       });
     }
   };
 
-  const handleDeleteKey = async () => {
-    if (!keyToDelete) return;
-
+  const revoke = async () => {
+    const key = toRevoke;
+    if (!key) return;
     try {
-      const response = await fetch(
-        `/api/v1/keys?accessKeyId=${encodeURIComponent(keyToDelete.accessKeyId)}`,
-        { method: "DELETE" },
-      );
-
-      if (response.ok) {
-        toast({
-          title: "Deleted",
-          description: `API key "${keyToDelete.name}" has been deleted`,
-        });
-        fetchKeys();
-      } else {
-        const error = await response.json();
-        toast({
-          title: "Error",
-          description: error.error?.message || "Failed to delete key",
-          variant: "destructive",
-        });
+      const response = await fetch(`/api/v1/keys?accessKeyId=${encodeURIComponent(key.accessKeyId)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.error?.message || "Couldn't revoke key");
       }
-    } catch {
+      toast({ title: "API key revoked", description: key.name });
+      setKeys((prev) => prev.filter((k) => k.id !== key.id));
+      if (selected?.id === key.id) setSelected(null);
+    } catch (err) {
       toast({
-        title: "Error",
-        description: "Failed to delete API key",
+        title: "Couldn't revoke key",
+        description: err instanceof Error ? err.message : "Try again.",
         variant: "destructive",
       });
     } finally {
-      setDeleteDialogOpen(false);
-      setKeyToDelete(null);
+      setToRevoke(null);
     }
   };
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
-
-  const isExpired = (expiresAt?: string) => {
-    if (!expiresAt) return false;
-    return new Date(expiresAt) < new Date();
-  };
-
-  const formatPermissions = (permissions?: string) => {
-    const normalized = (permissions || "").trim().toLowerCase();
-    if (normalized === "read") return "Read Only";
-    if (normalized === "write") return "Write Only";
-    return "Read + Write";
-  };
+  const createButton = (
+    <AnimateIcon animateOnHover asChild>
+      <Button onClick={() => setCreateOpen(true)}>
+        <ActionIcon.create size={16} />
+        Create API key
+      </Button>
+    </AnimateIcon>
+  );
 
   return (
-    <div className="p-6 space-y-6 animate-fade-in">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold font-mono uppercase tracking-wide text-foreground flex items-center gap-2">
-            <Key className="w-6 h-6" />
-            API Keys
-          </h1>
-          <p className="text-sm text-muted-foreground font-mono mt-1">
-            Manage API keys for S3-compatible storage access
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => navigate({ to: "/api-docs" })}
-            className="font-mono uppercase text-xs"
-          >
-            <BookOpen className="w-4 h-4 mr-2" />
-            API Docs
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={fetchKeys}
-            className="font-mono uppercase text-xs"
-          >
-            <RefreshCw className="w-4 h-4 mr-2" />
-            Refresh
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => setCreateDialogOpen(true)}
-            className="font-mono uppercase text-xs"
-          >
-            <Plus className="w-4 h-4 mr-2" />
-            Create Key
-          </Button>
-        </div>
-      </div>
-
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="p-4 bg-card border border-border">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-primary/10 rounded-lg">
-              <Key className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono">{keys.length}</p>
-              <p className="text-xs text-muted-foreground font-mono uppercase">
-                Total Keys
-              </p>
-            </div>
-          </div>
-        </Card>
-        <Card className="p-4 bg-card border border-border">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-green-500/10 rounded-lg">
-              <Shield className="w-5 h-5 text-green-500" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono">
-                {
-                  keys.filter((k) => !k.disabled && !isExpired(k.expiresAt))
-                    .length
-                }
-              </p>
-              <p className="text-xs text-muted-foreground font-mono uppercase">
-                Active Keys
-              </p>
-            </div>
-          </div>
-        </Card>
-        <Card className="p-4 bg-card border border-border">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-yellow-500/10 rounded-lg">
-              <AlertTriangle className="w-5 h-5 text-yellow-500" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono">
-                {keys.filter((k) => isExpired(k.expiresAt)).length}
-              </p>
-              <p className="text-xs text-muted-foreground font-mono uppercase">
-                Expired Keys
-              </p>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Keys Table */}
-      <Card className="border border-border overflow-hidden">
-        {isLoading ? (
-          <div className="p-8 text-center text-muted-foreground font-mono">
-            Loading API keys...
-          </div>
-        ) : keys.length === 0 ? (
-          <div className="p-8 text-center">
-            <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-            <p className="text-muted-foreground font-mono">No API keys yet</p>
-            <p className="text-sm text-muted-foreground font-mono mt-1">
-              Create your first API key to start using the S3-compatible API
-            </p>
-            <Button
-              onClick={() => setCreateDialogOpen(true)}
-              className="mt-4 font-mono uppercase text-xs"
-            >
-              <Plus className="w-4 h-4 mr-2" />
-              Create API Key
-            </Button>
-          </div>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="font-mono uppercase text-xs">
-                  Name
-                </TableHead>
-                <TableHead className="font-mono uppercase text-xs">
-                  Access Key ID
-                </TableHead>
-                <TableHead className="font-mono uppercase text-xs hidden md:table-cell">
-                  Scope
-                </TableHead>
-                <TableHead className="font-mono uppercase text-xs hidden lg:table-cell">
-                  Created
-                </TableHead>
-                <TableHead className="font-mono uppercase text-xs hidden lg:table-cell">
-                  Last Used
-                </TableHead>
-                <TableHead className="font-mono uppercase text-xs">
-                  Status
-                </TableHead>
-                <TableHead className="font-mono uppercase text-xs text-right">
-                  Actions
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {keys.map((key) => (
-                <TableRow key={key.id} className="group">
-                  <TableCell className="font-mono font-medium">
-                    {key.name}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <code className="text-xs bg-muted px-2 py-1 rounded font-mono max-w-[120px] sm:max-w-none truncate inline-block">
-                        {key.accessKeyId}
-                      </code>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0"
-                        onClick={() => handleCopyKey(key.accessKeyId)}
-                      >
-                        {copiedId === key.accessKeyId ? (
-                          <Check className="w-3 h-3 text-green-500" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                      </Button>
-                    </div>
-                  </TableCell>
-                  <TableCell className="hidden md:table-cell">
-                    <div className="flex flex-col gap-1">
-                      <Badge
-                        variant="secondary"
-                        className="font-mono text-xs w-fit"
-                      >
-                        {formatPermissions(key.permissions)}
-                      </Badge>
-                      {key.bucketScope ? (
-                        <Badge
-                          variant="outline"
-                          className="font-mono text-xs w-fit"
-                        >
-                          {key.bucketScope}
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground text-xs font-mono">
-                          All buckets
-                        </span>
-                      )}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-xs font-mono text-muted-foreground hidden lg:table-cell">
-                    {formatDate(key.createdAt)}
-                  </TableCell>
-                  <TableCell className="text-xs font-mono text-muted-foreground hidden lg:table-cell">
-                    {key.lastUsedAt ? formatDate(key.lastUsedAt) : "Never"}
-                  </TableCell>
-                  <TableCell>
-                    {key.disabled ? (
-                      <Badge
-                        variant="destructive"
-                        className="font-mono text-xs"
-                      >
-                        Disabled
-                      </Badge>
-                    ) : isExpired(key.expiresAt) ? (
-                      <Badge
-                        variant="secondary"
-                        className="font-mono text-xs bg-yellow-500/10 text-yellow-600"
-                      >
-                        Expired
-                      </Badge>
-                    ) : (
-                      <Badge
-                        variant="secondary"
-                        className="font-mono text-xs bg-green-500/10 text-green-600"
-                      >
-                        Active
-                      </Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
-                      onClick={() => {
-                        setKeyToDelete(key);
-                        setDeleteDialogOpen(true);
-                      }}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </Card>
-
-      {/* Create Dialog */}
-      <CreateApiKeyDialog
-        open={createDialogOpen}
-        onOpenChange={setCreateDialogOpen}
-        onSuccess={fetchKeys}
+    <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 animate-fade-in">
+      <PageHeader
+        icon={PlaceIcon.apiKeys}
+        title="API keys"
+        description="Credentials for the S3-compatible API. Secrets are shown once, when a key is created."
+        meta={
+          !isLoading && keys.length > 0 ? (
+            <span className="font-mono text-xs text-muted-foreground">{keys.length}</span>
+          ) : null
+        }
+        primary={createButton}
+        overflow={
+          <>
+            <DropdownMenuItem onSelect={() => void fetchKeys()}>
+              <ActionIcon.refresh size={16} />
+              Refresh
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void navigate({ to: "/api-docs" })}>
+              <PlaceIcon.apiDocs size={16} />
+              API docs
+            </DropdownMenuItem>
+          </>
+        }
       />
 
-      {/* Delete Confirmation */}
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      {loadError && <InlineError message="Couldn't load API keys." onRetry={() => void fetchKeys()} />}
+
+      {!isLoading && !loadError && keys.length === 0 ? (
+        <EmptyPanel
+          icon={PlaceIcon.apiKeys}
+          title="No API keys yet"
+          body="Create a key to use Beamdrop from scripts, CI or any S3 client."
+          action={createButton}
+        />
+      ) : (
+        !loadError && (
+          <div className="overflow-hidden rounded-lg border border-border bg-card">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Access key ID</TableHead>
+                  <TableHead className="hidden xl:table-cell">Scope</TableHead>
+                  <TableHead className="hidden lg:table-cell">Created</TableHead>
+                  <TableHead className="hidden md:table-cell">Last used</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="w-24">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {isLoading ? (
+                  <SkeletonRows columns={7} />
+                ) : (
+                  keys.map((key) => (
+                    <TableRow
+                      key={key.id}
+                      tabIndex={0}
+                      className={CLICKABLE_ROW_CLASS}
+                      onClick={() => setSelected(key)}
+                      onKeyDown={rowKeyHandler(
+                        () => setSelected(key),
+                        () => setToRevoke(key),
+                      )}
+                      aria-label={`API key ${key.name}`}
+                    >
+                      <TableCell className="font-medium">
+                        <span className="block max-w-[14rem] truncate" title={key.name}>
+                          {key.name}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <code className="block max-w-[9rem] truncate font-mono text-xs text-muted-foreground sm:max-w-none">
+                          {key.accessKeyId}
+                        </code>
+                      </TableCell>
+                      <TableCell className="hidden text-xs text-muted-foreground xl:table-cell">
+                        {formatPermissions(key.permissions)}
+                        {" · "}
+                        {key.bucketScope ? (
+                          <span className="font-mono">{key.bucketScope}</span>
+                        ) : (
+                          "all buckets"
+                        )}
+                      </TableCell>
+                      <TableCell className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground lg:table-cell">
+                        {formatDate(key.createdAt)}
+                      </TableCell>
+                      <TableCell
+                        className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground md:table-cell"
+                        title={key.lastUsedAt ? formatDateTime(key.lastUsedAt) : undefined}
+                      >
+                        {key.lastUsedAt ? formatRelative(key.lastUsedAt) : "Never"}
+                      </TableCell>
+                      <TableCell>
+                        <StatusBadge status={keyStatus(key)} />
+                      </TableCell>
+                      <TableCell>
+                        <div className={ROW_ACTIONS_CLASS}>
+                          <IconAction
+                            label="Copy access key ID"
+                            icon={ActionIcon.copy}
+                            onClick={() => void copyKeyId(key)}
+                          />
+                          <OverflowMenu label={`More actions for ${key.name}`} size="icon-sm">
+                            <DropdownMenuItem onSelect={() => setSelected(key)}>
+                              <ActionIcon.details size={16} />
+                              Open details
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => void copyKeyId(key)}>
+                              <ActionIcon.copy size={16} />
+                              Copy access key ID
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem className={DESTRUCTIVE_ITEM_CLASS} onSelect={() => setToRevoke(key)}>
+                              <ActionIcon.delete size={16} />
+                              Revoke
+                            </DropdownMenuItem>
+                          </OverflowMenu>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        )
+      )}
+
+      {/* Detail panel */}
+      <Sheet open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
+        <SheetContent side="right" className={SHEET_CLASS}>
+          {selected && (
+            <>
+              <SheetHeader className="space-y-1 border-b border-border p-5 pr-12 text-left">
+                <div className="flex items-center gap-2">
+                  <SheetTitle className="truncate" title={selected.name}>
+                    {selected.name}
+                  </SheetTitle>
+                  <StatusBadge status={keyStatus(selected)} />
+                </div>
+                <SheetDescription>S3-compatible API credential</SheetDescription>
+              </SheetHeader>
+
+              <div className="flex-1 space-y-6 p-5">
+                <section>
+                  <SectionLabel>Access key ID</SectionLabel>
+                  <div className="flex items-center gap-2">
+                    <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-[13px]">
+                      {selected.accessKeyId}
+                    </code>
+                    <CopyConfirmButton value={selected.accessKeyId} label="Copy access key ID" iconOnly size="icon" />
+                  </div>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    The secret key was shown once at creation and can't be retrieved. Create a new key if it's lost.
+                  </p>
+                </section>
+
+                <section>
+                  <SectionLabel>Details</SectionLabel>
+                  <DetailList>
+                    <DetailRow label="Permissions">
+                      <Badge variant="secondary">{formatPermissions(selected.permissions)}</Badge>
+                    </DetailRow>
+                    <DetailRow label="Bucket scope" mono={!!selected.bucketScope}>
+                      {selected.bucketScope || <span className="text-muted-foreground">All buckets</span>}
+                    </DetailRow>
+                    <DetailRow label="Created" mono>
+                      {formatDateTime(selected.createdAt)}
+                    </DetailRow>
+                    <DetailRow label="Last used" mono>
+                      {selected.lastUsedAt ? (
+                        <>
+                          {formatDateTime(selected.lastUsedAt)}
+                          <span className="block text-xs text-muted-foreground">
+                            {formatRelative(selected.lastUsedAt)}
+                          </span>
+                        </>
+                      ) : (
+                        "Never"
+                      )}
+                    </DetailRow>
+                    <DetailRow label="Expires" mono>
+                      {selected.expiresAt ? (
+                        <>
+                          {formatDateTime(selected.expiresAt)}
+                          <span className="block text-xs text-muted-foreground">
+                            {formatRelative(selected.expiresAt)}
+                          </span>
+                        </>
+                      ) : (
+                        "Never"
+                      )}
+                    </DetailRow>
+                  </DetailList>
+                </section>
+              </div>
+
+              <div className="border-t border-border p-5">
+                <AnimateIcon animateOnHover asChild>
+                  <Button
+                    variant="outline"
+                    className="w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() => setToRevoke(selected)}
+                  >
+                    <ActionIcon.delete size={16} />
+                    Revoke key
+                  </Button>
+                </AnimateIcon>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+
+      <CreateApiKeyDialog open={createOpen} onOpenChange={setCreateOpen} onSuccess={() => void fetchKeys()} />
+
+      <AlertDialog open={!!toRevoke} onOpenChange={(o) => !o && setToRevoke(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="font-mono uppercase">
-              Delete API Key
-            </AlertDialogTitle>
+            <AlertDialogTitle>Revoke API key?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete the API key "{keyToDelete?.name}"?
-              This action cannot be undone and any applications using this key
-              will lose access.
+              <span className="font-medium text-foreground">{toRevoke?.name}</span> (
+              <span className="font-mono">{toRevoke?.accessKeyId}</span>) stops working immediately. Any app or
+              script using it will lose access. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel className="font-mono uppercase text-xs">
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDeleteKey}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 font-mono uppercase text-xs"
-            >
-              Delete
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => void revoke()}>
+              Revoke
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -12,9 +12,15 @@ const SPRING: Transition = {
   duration: 0.5,
 };
 
+export interface SplitButtonOption {
+  label: string;
+  icon?: ReactNode;
+}
+
 export interface SplitButtonProps {
   mainButton?: ReactNode;
-  buttons?: string[];
+  /** Choices shown when expanded: plain labels, or labels with a leading icon. */
+  buttons?: Array<string | SplitButtonOption>;
   /** Called with the option label and index when an option is chosen. */
   onSelect?: (name: string, index: number) => void;
   className?: string;
@@ -105,7 +111,9 @@ export default function SplitButton({
           <ChevronLeft className="size-4" strokeWidth={1.75} />
         </button>
 
-        {buttons.map((name, index) => (
+        {buttons.map((option, index) => {
+          const { label: name, icon } = typeof option === 'string' ? { label: option, icon: undefined } : option;
+          return (
           <button
             type="button"
             key={index}
@@ -115,13 +123,15 @@ export default function SplitButton({
               onSelect?.(name, index);
             }}
             className={cn(
-              'inline-flex h-9 items-center whitespace-nowrap rounded-md border border-border-strong bg-card px-3 text-foreground shadow-subtle transition-colors duration-150 hover:bg-accent hover:text-accent-foreground',
+              'inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-md border border-border-strong bg-card px-3 text-foreground [&_svg]:size-4 [&_svg]:text-muted-foreground shadow-subtle transition-colors duration-150 hover:bg-accent hover:text-accent-foreground',
               focusRing,
             )}
           >
+            {icon}
             {name}
           </button>
-        ))}
+          );
+        })}
       </motion.div>
     </div>
   );

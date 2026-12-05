@@ -55,7 +55,11 @@ export type { FileItem };
 type ViewMode = "table" | "grid";
 const isViewMode = (v: string): v is ViewMode => v === "table" || v === "grid";
 
-const NEW_OPTIONS = ["Upload files", "New folder", "New file"] as const;
+const NEW_OPTIONS = [
+  { label: "Upload files", icon: <ActionIcon.upload /> },
+  { label: "New folder", icon: <ActionIcon.newFolder /> },
+  { label: "New file", icon: <ActionIcon.newFile /> },
+];
 
 const isEditableTarget = (target: EventTarget | null) => {
   const el = target as HTMLElement | null;
@@ -575,7 +579,7 @@ const Index = () => {
                   New
                 </>
               }
-              buttons={[...NEW_OPTIONS]}
+              buttons={NEW_OPTIONS}
               onSelect={handleNewOption}
               onOpenChange={setNewMenuOpen}
               align="end"

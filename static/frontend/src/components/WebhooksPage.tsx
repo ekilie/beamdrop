@@ -1,26 +1,9 @@
-import { useState, useEffect, useCallback } from "react";
-import {
-  Webhook as WebhookIcon,
-  Plus,
-  Trash2,
-  RefreshCw,
-  Eye,
-  Play,
-  RotateCcw,
-  ChevronDown,
-  ChevronUp,
-  Power,
-  PowerOff,
-  AlertTriangle,
-  CheckCircle2,
-  XCircle,
-  Clock,
-  Copy,
-  Check,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimateIcon } from "@animate-ui/react/icons";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -39,8 +22,48 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { toast } from "@/hooks/use-toast";
+import { copyText } from "@/lib/clipboard";
+import { cn } from "@/lib/utils";
+import { ActionIcon, PlaceIcon, StatusIcon } from "@/components/icons/actions";
+import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { CreateWebhookDialog } from "./CreateWebhookDialog";
+import {
+  CLICKABLE_ROW_CLASS,
+  DESTRUCTIVE_ITEM_CLASS,
+  DetailList,
+  DetailRow,
+  EmptyPanel,
+  IconAction,
+  InlineError,
+  OverflowMenu,
+  PageHeader,
+  ROW_ACTIONS_CLASS,
+  SHEET_CLASS,
+  SectionLabel,
+  SkeletonRows,
+  StatusBadge,
+  WarningCallout,
+  formatDateTime,
+  formatRelative,
+  rowKeyHandler,
+} from "@/components/management/ManagementKit";
 
 interface Webhook {
   id: number;
@@ -68,659 +91,574 @@ interface Delivery {
   deliveredAt?: string;
 }
 
+const webhookPath = (id: number, sub = "") =>
+  `/api/webhooks/${encodeURIComponent(String(id))}${sub ? `/${sub}` : ""}`;
+
+function parseEventTypes(eventTypes: string): string[] {
+  try {
+    const parsed = JSON.parse(eventTypes);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+const shortEvent = (evt: string) => evt.replace(/^beamdrop\./, "");
+
+function DeliveryBadge({ status }: { status: string }) {
+  switch (status) {
+    case "delivered":
+      return <Badge variant="success">Delivered</Badge>;
+    case "failed":
+      return <Badge variant="destructive">Failed</Badge>;
+    case "dead_letter":
+      return <Badge variant="destructive">Dead letter</Badge>;
+    case "pending":
+      return <Badge variant="warning">Pending</Badge>;
+    case "delivering":
+      return <Badge variant="info">Delivering</Badge>;
+    default:
+      return <Badge variant="outline">{status}</Badge>;
+  }
+}
+
 export function WebhooksPage() {
   const [webhooks, setWebhooks] = useState<Webhook[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [webhookToDelete, setWebhookToDelete] = useState<Webhook | null>(null);
-  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [toDelete, setToDelete] = useState<Webhook | null>(null);
+  const [toRotate, setToRotate] = useState<Webhook | null>(null);
+  const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
-  const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
-  const [copiedSecret, setCopiedSecret] = useState(false);
+  const testTimer = useRef<number | undefined>(undefined);
+
+  const selected = webhooks.find((w) => w.id === selectedId) ?? null;
 
   const fetchWebhooks = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(false);
     try {
-      setIsLoading(true);
       const res = await fetch("/api/webhooks");
-      if (!res.ok) throw new Error("Failed to fetch webhooks");
+      if (!res.ok) throw new Error("list failed");
       const data = await res.json();
       setWebhooks(data.webhooks || []);
     } catch {
-      toast({
-        title: "Error",
-        description: "Failed to fetch webhooks",
-        variant: "destructive",
-      });
+      setLoadError(true);
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    fetchWebhooks();
-  }, [fetchWebhooks]);
-
-  const fetchDeliveries = async (id: number) => {
+  const fetchDeliveries = useCallback(async (id: number) => {
     setDeliveriesLoading(true);
     try {
-      const res = await fetch(`/api/webhooks/${id}/deliveries`);
-      if (!res.ok) throw new Error("Failed to fetch deliveries");
+      const res = await fetch(webhookPath(id, "deliveries"));
+      if (!res.ok) throw new Error("deliveries failed");
       const data = await res.json();
       setDeliveries(data.deliveries || []);
     } catch {
-      toast({
-        title: "Error",
-        description: "Failed to fetch deliveries",
-        variant: "destructive",
-      });
+      setDeliveries([]);
+      toast({ title: "Couldn't load deliveries", variant: "destructive" });
     } finally {
       setDeliveriesLoading(false);
     }
-  };
+  }, []);
 
-  const toggleExpand = (id: number) => {
-    if (expandedId === id) {
-      setExpandedId(null);
+  useEffect(() => {
+    void fetchWebhooks();
+    return () => window.clearTimeout(testTimer.current);
+  }, [fetchWebhooks]);
+
+  useEffect(() => {
+    if (selectedId == null) {
       setDeliveries([]);
-    } else {
-      setExpandedId(id);
-      fetchDeliveries(id);
+      return;
+    }
+    void fetchDeliveries(selectedId);
+  }, [selectedId, fetchDeliveries]);
+
+  const copyUrl = async (wh: Webhook) => {
+    try {
+      await copyText(wh.targetUrl);
+      toast({ title: "Endpoint URL copied" });
+    } catch {
+      toast({ title: "Couldn't copy", description: "The browser blocked clipboard access.", variant: "destructive" });
     }
   };
 
-  const handleToggleEnabled = async (wh: Webhook) => {
+  const toggleEnabled = async (wh: Webhook) => {
     try {
-      const res = await fetch(`/api/webhooks/${wh.id}`, {
+      const res = await fetch(webhookPath(wh.id), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: !wh.enabled }),
       });
-      if (!res.ok) throw new Error("Failed to update webhook");
-      toast({
-        title: wh.enabled ? "Disabled" : "Enabled",
-        description: `Webhook "${wh.name}" ${wh.enabled ? "disabled" : "enabled"}`,
-      });
-      fetchWebhooks();
+      if (!res.ok) throw new Error("update failed");
+      setWebhooks((prev) => prev.map((w) => (w.id === wh.id ? { ...w, enabled: !wh.enabled } : w)));
+      toast({ title: wh.enabled ? "Webhook disabled" : "Webhook enabled", description: wh.name });
     } catch {
-      toast({
-        title: "Error",
-        description: "Failed to update webhook",
-        variant: "destructive",
-      });
+      toast({ title: "Couldn't update webhook", variant: "destructive" });
     }
   };
 
-  const handleSendTest = async (wh: Webhook) => {
+  const sendTest = async (wh: Webhook) => {
     try {
-      const res = await fetch(`/api/webhooks/${wh.id}/test`, {
-        method: "POST",
-      });
-      if (!res.ok) throw new Error("Failed to send test event");
-      toast({
-        title: "Test Sent",
-        description: `Test event queued for "${wh.name}"`,
-      });
-      if (expandedId === wh.id) {
-        setTimeout(() => fetchDeliveries(wh.id), 2000);
+      const res = await fetch(webhookPath(wh.id, "test"), { method: "POST" });
+      if (!res.ok) throw new Error("test failed");
+      toast({ title: "Test event queued", description: wh.name });
+      if (selectedId === wh.id) {
+        window.clearTimeout(testTimer.current);
+        testTimer.current = window.setTimeout(() => void fetchDeliveries(wh.id), 2000);
       }
     } catch {
-      toast({
-        title: "Error",
-        description: "Failed to send test event",
-        variant: "destructive",
-      });
+      toast({ title: "Couldn't send test event", variant: "destructive" });
     }
   };
 
-  const handleRotateSecret = async (wh: Webhook) => {
+  const rotateSecret = async () => {
+    const wh = toRotate;
+    if (!wh) return;
     try {
-      const res = await fetch(`/api/webhooks/${wh.id}`, {
+      const res = await fetch(webhookPath(wh.id), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rotate_secret: true }),
       });
-      if (!res.ok) throw new Error("Failed to rotate secret");
+      if (!res.ok) throw new Error("rotate failed");
       const data = await res.json();
-      setRotatedSecret(data.secret);
-      toast({
-        title: "Secret Rotated",
-        description: "New signing secret generated. Save it now.",
-      });
+      if (data.secret) setRotatedSecret(data.secret);
     } catch {
-      toast({
-        title: "Error",
-        description: "Failed to rotate secret",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!webhookToDelete) return;
-    try {
-      const res = await fetch(`/api/webhooks/${webhookToDelete.id}`, {
-        method: "DELETE",
-      });
-      if (res.ok || res.status === 204) {
-        toast({
-          title: "Deleted",
-          description: `Webhook "${webhookToDelete.name}" deleted`,
-        });
-        if (expandedId === webhookToDelete.id) {
-          setExpandedId(null);
-          setDeliveries([]);
-        }
-        fetchWebhooks();
-      } else {
-        throw new Error("Failed to delete");
-      }
-    } catch {
-      toast({
-        title: "Error",
-        description: "Failed to delete webhook",
-        variant: "destructive",
-      });
+      toast({ title: "Couldn't rotate secret", variant: "destructive" });
     } finally {
-      setDeleteDialogOpen(false);
-      setWebhookToDelete(null);
+      setToRotate(null);
     }
   };
 
-  const handleCopySecret = async () => {
-    if (!rotatedSecret) return;
-    await navigator.clipboard.writeText(rotatedSecret);
-    setCopiedSecret(true);
-    setTimeout(() => setCopiedSecret(false), 2000);
-  };
-
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
-
-  const parseEventTypes = (eventTypes: string): string[] => {
+  const remove = async () => {
+    const wh = toDelete;
+    if (!wh) return;
     try {
-      return JSON.parse(eventTypes);
+      const res = await fetch(webhookPath(wh.id), { method: "DELETE" });
+      if (!res.ok) throw new Error("delete failed");
+      toast({ title: "Webhook deleted", description: wh.name });
+      setWebhooks((prev) => prev.filter((w) => w.id !== wh.id));
+      if (selectedId === wh.id) setSelectedId(null);
     } catch {
-      return [];
+      toast({ title: "Couldn't delete webhook", variant: "destructive" });
+    } finally {
+      setToDelete(null);
     }
   };
 
-  const deliveryStatusIcon = (status: string) => {
-    switch (status) {
-      case "delivered":
-        return <CheckCircle2 className="w-3.5 h-3.5 text-green-500" />;
-      case "failed":
-      case "dead_letter":
-        return <XCircle className="w-3.5 h-3.5 text-red-500" />;
-      case "pending":
-      case "delivering":
-        return <Clock className="w-3.5 h-3.5 text-yellow-500" />;
-      default:
-        return <Clock className="w-3.5 h-3.5 text-muted-foreground" />;
-    }
-  };
+  const addButton = (
+    <AnimateIcon animateOnHover asChild>
+      <Button onClick={() => setCreateOpen(true)}>
+        <ActionIcon.create size={16} />
+        Add webhook
+      </Button>
+    </AnimateIcon>
+  );
 
-  const deliveryStatusColor = (status: string) => {
-    switch (status) {
-      case "delivered":
-        return "bg-green-500/10 text-green-600";
-      case "failed":
-        return "bg-red-500/10 text-red-600";
-      case "dead_letter":
-        return "bg-red-500/10 text-red-600";
-      case "pending":
-        return "bg-yellow-500/10 text-yellow-600";
-      case "delivering":
-        return "bg-blue-500/10 text-blue-600";
-      default:
-        return "";
-    }
-  };
+  const menuItems = (wh: Webhook, inPanel = false) => (
+    <>
+      {!inPanel && (
+        <DropdownMenuItem onSelect={() => setSelectedId(wh.id)}>
+          <ActionIcon.details size={16} />
+          Open details
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem onSelect={() => void copyUrl(wh)}>
+        <ActionIcon.copy size={16} />
+        Copy endpoint URL
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void sendTest(wh)}>
+        <ActionIcon.sendTest size={16} />
+        Send test event
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void toggleEnabled(wh)}>
+        <ActionIcon.toggleEnabled size={16} />
+        {wh.enabled ? "Disable" : "Enable"}
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => setToRotate(wh)}>
+        <ActionIcon.rotateKey size={16} />
+        Rotate signing secret
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem className={DESTRUCTIVE_ITEM_CLASS} onSelect={() => setToDelete(wh)}>
+        <ActionIcon.delete size={16} />
+        Delete
+      </DropdownMenuItem>
+    </>
+  );
 
   return (
-    <div className="p-6 space-y-6 animate-fade-in">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold font-mono uppercase tracking-wide text-foreground flex items-center gap-2">
-            <WebhookIcon className="w-6 h-6" />
-            Webhooks
-          </h1>
-          <p className="text-sm text-muted-foreground font-mono mt-1">
-            Receive real-time event notifications via HTTP callbacks
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={fetchWebhooks}
-            className="font-mono uppercase text-xs"
-          >
-            <RefreshCw className="w-4 h-4 mr-2" />
+    <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 animate-fade-in">
+      <PageHeader
+        icon={PlaceIcon.webhooks}
+        title="Webhooks"
+        description="Get an HTTP callback, signed with a shared secret, whenever files, buckets or shares change."
+        meta={
+          !isLoading && webhooks.length > 0 ? (
+            <span className="font-mono text-xs text-muted-foreground">{webhooks.length}</span>
+          ) : null
+        }
+        primary={addButton}
+        overflow={
+          <DropdownMenuItem onSelect={() => void fetchWebhooks()}>
+            <ActionIcon.refresh size={16} />
             Refresh
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => setCreateDialogOpen(true)}
-            className="font-mono uppercase text-xs"
-          >
-            <Plus className="w-4 h-4 mr-2" />
-            Create Webhook
-          </Button>
-        </div>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="p-4 bg-card border border-border">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-primary/10 rounded-lg">
-              <WebhookIcon className="w-5 h-5 text-primary" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono">{webhooks.length}</p>
-              <p className="text-xs text-muted-foreground font-mono uppercase">
-                Total Webhooks
-              </p>
-            </div>
-          </div>
-        </Card>
-        <Card className="p-4 bg-card border border-border">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-green-500/10 rounded-lg">
-              <Power className="w-5 h-5 text-green-500" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono">
-                {webhooks.filter((w) => w.enabled).length}
-              </p>
-              <p className="text-xs text-muted-foreground font-mono uppercase">
-                Active
-              </p>
-            </div>
-          </div>
-        </Card>
-        <Card className="p-4 bg-card border border-border">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-yellow-500/10 rounded-lg">
-              <AlertTriangle className="w-5 h-5 text-yellow-500" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono">
-                {webhooks.filter((w) => w.lastError).length}
-              </p>
-              <p className="text-xs text-muted-foreground font-mono uppercase">
-                With Errors
-              </p>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Webhooks List */}
-      <Card className="border border-border overflow-hidden">
-        {isLoading ? (
-          <div className="p-8 text-center text-muted-foreground font-mono">
-            Loading webhooks...
-          </div>
-        ) : webhooks.length === 0 ? (
-          <div className="p-8 text-center">
-            <WebhookIcon className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-            <p className="text-muted-foreground font-mono">No webhooks yet</p>
-            <p className="text-sm text-muted-foreground font-mono mt-1">
-              Create a webhook to start receiving event notifications
-            </p>
-            <Button
-              onClick={() => setCreateDialogOpen(true)}
-              className="mt-4 font-mono uppercase text-xs"
-            >
-              <Plus className="w-4 h-4 mr-2" />
-              Create Webhook
-            </Button>
-          </div>
-        ) : (
-          <div className="divide-y divide-border">
-            {webhooks.map((wh) => (
-              <div key={wh.id}>
-                {/* Webhook Row */}
-                <div className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors">
-                  {/* Status indicator */}
-                  <div
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      wh.enabled ? "bg-green-500" : "bg-muted-foreground"
-                    }`}
-                  />
-
-                  {/* Info */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono font-medium text-sm">
-                        {wh.name}
-                      </span>
-                      <Badge
-                        variant="secondary"
-                        className={`font-mono text-xs ${
-                          wh.enabled
-                            ? "bg-green-500/10 text-green-600"
-                            : "bg-muted text-muted-foreground"
-                        }`}
-                      >
-                        {wh.enabled ? "Active" : "Disabled"}
-                      </Badge>
-                      {wh.lastError && (
-                        <Badge
-                          variant="secondary"
-                          className="font-mono text-xs bg-red-500/10 text-red-600"
-                        >
-                          Error
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="text-xs font-mono text-muted-foreground mt-1 truncate">
-                      {wh.targetUrl}
-                    </p>
-                    <div className="flex flex-wrap gap-1 mt-1.5">
-                      {parseEventTypes(wh.eventTypes).map((evt) => (
-                        <Badge
-                          key={evt}
-                          variant="outline"
-                          className="font-mono text-xs py-0"
-                        >
-                          {evt.replace("beamdrop.", "")}
-                        </Badge>
-                      ))}
-                      {wh.bucketScope && (
-                        <Badge
-                          variant="outline"
-                          className="font-mono text-xs py-0 border-blue-500/30 text-blue-600"
-                        >
-                          scope: {wh.bucketScope}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Meta */}
-                  <div className="hidden lg:block text-right shrink-0">
-                    <p className="text-xs font-mono text-muted-foreground">
-                      Created {formatDate(wh.createdAt)}
-                    </p>
-                    {wh.lastDeliveryAt && (
-                      <p className="text-xs font-mono text-muted-foreground mt-0.5">
-                        Last delivery {formatDate(wh.lastDeliveryAt)}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      onClick={() => handleSendTest(wh)}
-                      title="Send test event"
-                    >
-                      <Play className="w-4 h-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      onClick={() => handleToggleEnabled(wh)}
-                      title={wh.enabled ? "Disable" : "Enable"}
-                    >
-                      {wh.enabled ? (
-                        <PowerOff className="w-4 h-4" />
-                      ) : (
-                        <Power className="w-4 h-4 text-green-500" />
-                      )}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      onClick={() => handleRotateSecret(wh)}
-                      title="Rotate signing secret"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      onClick={() => toggleExpand(wh.id)}
-                      title="View deliveries"
-                    >
-                      {expandedId === wh.id ? (
-                        <ChevronUp className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
-                      onClick={() => {
-                        setWebhookToDelete(wh);
-                        setDeleteDialogOpen(true);
-                      }}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Expanded: Deliveries */}
-                {expandedId === wh.id && (
-                  <div className="border-t border-border bg-muted/20 px-4 py-3">
-                    {wh.lastError && (
-                      <div className="flex items-start gap-2 p-3 rounded-lg bg-red-500/5 border border-red-500/20 mb-3">
-                        <AlertTriangle className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
-                        <div>
-                          <p className="text-xs font-mono font-medium text-red-600">
-                            Last Error
-                          </p>
-                          <p className="text-xs font-mono text-red-500 mt-0.5">
-                            {wh.lastError}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between mb-2">
-                      <p className="text-xs font-mono text-muted-foreground uppercase">
-                        Recent Deliveries
-                      </p>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => fetchDeliveries(wh.id)}
-                        className="h-7 text-xs font-mono"
-                      >
-                        <RefreshCw className="w-3 h-3 mr-1" />
-                        Refresh
-                      </Button>
-                    </div>
-
-                    {deliveriesLoading ? (
-                      <p className="text-xs text-muted-foreground font-mono py-4 text-center">
-                        Loading...
-                      </p>
-                    ) : deliveries.length === 0 ? (
-                      <p className="text-xs text-muted-foreground font-mono py-4 text-center">
-                        No deliveries yet. Try sending a test event.
-                      </p>
-                    ) : (
-                      <div className="rounded-lg border border-border overflow-hidden">
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead className="font-mono uppercase text-xs">
-                                Status
-                              </TableHead>
-                              <TableHead className="font-mono uppercase text-xs">
-                                Event ID
-                              </TableHead>
-                              <TableHead className="font-mono uppercase text-xs hidden md:table-cell">
-                                Attempts
-                              </TableHead>
-                              <TableHead className="font-mono uppercase text-xs hidden md:table-cell">
-                                HTTP Status
-                              </TableHead>
-                              <TableHead className="font-mono uppercase text-xs hidden lg:table-cell">
-                                Duration
-                              </TableHead>
-                              <TableHead className="font-mono uppercase text-xs">
-                                Time
-                              </TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {deliveries.slice(0, 20).map((d) => (
-                              <TableRow key={d.id}>
-                                <TableCell>
-                                  <div className="flex items-center gap-1.5">
-                                    {deliveryStatusIcon(d.status)}
-                                    <Badge
-                                      variant="secondary"
-                                      className={`font-mono text-xs ${deliveryStatusColor(d.status)}`}
-                                    >
-                                      {d.status}
-                                    </Badge>
-                                  </div>
-                                </TableCell>
-                                <TableCell>
-                                  <code className="text-xs font-mono text-muted-foreground">
-                                    {d.eventId.slice(0, 8)}...
-                                  </code>
-                                </TableCell>
-                                <TableCell className="font-mono text-xs hidden md:table-cell">
-                                  {d.attemptCount}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs hidden md:table-cell">
-                                  {d.lastHttpStatus || "—"}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs hidden lg:table-cell">
-                                  {d.lastDurationMs
-                                    ? `${d.lastDurationMs}ms`
-                                    : "—"}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs text-muted-foreground">
-                                  {formatDate(d.createdAt)}
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-
-      {/* Create Dialog */}
-      <CreateWebhookDialog
-        open={createDialogOpen}
-        onOpenChange={setCreateDialogOpen}
-        onSuccess={fetchWebhooks}
+          </DropdownMenuItem>
+        }
       />
 
-      {/* Delete Confirmation */}
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      {loadError && <InlineError message="Couldn't load webhooks." onRetry={() => void fetchWebhooks()} />}
+
+      {!isLoading && !loadError && webhooks.length === 0 ? (
+        <EmptyPanel
+          icon={PlaceIcon.webhooks}
+          title="No webhooks yet"
+          body="Add an endpoint to be notified when objects, buckets or share links are created or deleted."
+          action={addButton}
+        />
+      ) : (
+        !loadError && (
+          <div className="overflow-hidden rounded-lg border border-border bg-card">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead className="hidden md:table-cell">Endpoint</TableHead>
+                  <TableHead className="hidden lg:table-cell">Events</TableHead>
+                  <TableHead className="hidden sm:table-cell">Last delivery</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="w-24">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {isLoading ? (
+                  <SkeletonRows columns={6} />
+                ) : (
+                  webhooks.map((wh) => {
+                    const events = parseEventTypes(wh.eventTypes);
+                    return (
+                      <TableRow
+                        key={wh.id}
+                        tabIndex={0}
+                        className={CLICKABLE_ROW_CLASS}
+                        onClick={() => setSelectedId(wh.id)}
+                        onKeyDown={rowKeyHandler(
+                          () => setSelectedId(wh.id),
+                          () => setToDelete(wh),
+                        )}
+                        aria-label={`Webhook ${wh.name}`}
+                      >
+                        <TableCell className="font-medium">
+                          <span className="flex items-center gap-1.5">
+                            <span className="max-w-[12rem] truncate" title={wh.name}>
+                              {wh.name}
+                            </span>
+                            {wh.lastError && (
+                              <StatusIcon.error
+                                size={14}
+                                className="shrink-0 text-warning"
+                                aria-label="Last delivery failed"
+                              />
+                            )}
+                          </span>
+                        </TableCell>
+                        <TableCell className="hidden max-w-0 md:table-cell md:w-full">
+                          <span
+                            className="block truncate font-mono text-xs text-muted-foreground"
+                            title={wh.targetUrl}
+                          >
+                            {wh.targetUrl}
+                          </span>
+                        </TableCell>
+                        <TableCell className="hidden lg:table-cell">
+                          <span className="flex items-center gap-1">
+                            {events.slice(0, 2).map((evt) => (
+                              <Badge key={evt} variant="outline">
+                                {shortEvent(evt)}
+                              </Badge>
+                            ))}
+                            {events.length > 2 && (
+                              <span className="font-mono text-xs text-muted-foreground">+{events.length - 2}</span>
+                            )}
+                          </span>
+                        </TableCell>
+                        <TableCell
+                          className="hidden whitespace-nowrap font-mono text-xs text-muted-foreground sm:table-cell"
+                          title={wh.lastDeliveryAt ? formatDateTime(wh.lastDeliveryAt) : undefined}
+                        >
+                          {wh.lastDeliveryAt ? formatRelative(wh.lastDeliveryAt) : "Never"}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge status={wh.enabled ? "active" : "disabled"} />
+                        </TableCell>
+                        <TableCell>
+                          <div className={ROW_ACTIONS_CLASS}>
+                            <IconAction
+                              label="Copy endpoint URL"
+                              icon={ActionIcon.copy}
+                              onClick={() => void copyUrl(wh)}
+                            />
+                            <OverflowMenu label={`More actions for ${wh.name}`} size="icon-sm">
+                              {menuItems(wh)}
+                            </OverflowMenu>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        )
+      )}
+
+      {/* Detail panel */}
+      <Sheet open={!!selected} onOpenChange={(o) => !o && setSelectedId(null)}>
+        <SheetContent side="right" className={cn(SHEET_CLASS, "sm:max-w-lg")}>
+          {selected && (
+            <>
+              <SheetHeader className="space-y-1 border-b border-border p-5 pr-12 text-left">
+                <div className="flex items-center gap-2">
+                  <SheetTitle className="truncate" title={selected.name}>
+                    {selected.name}
+                  </SheetTitle>
+                  <StatusBadge status={selected.enabled ? "active" : "disabled"} />
+                </div>
+                <SheetDescription>Webhook endpoint</SheetDescription>
+                <div className="flex items-center gap-2 pt-2">
+                  <AnimateIcon animateOnHover asChild>
+                    <Button variant="outline" size="sm" onClick={() => void sendTest(selected)}>
+                      <ActionIcon.sendTest size={14} />
+                      Send test event
+                    </Button>
+                  </AnimateIcon>
+                  <OverflowMenu label={`More actions for ${selected.name}`} size="icon-sm" align="start">
+                    {menuItems(selected, true)}
+                  </OverflowMenu>
+                </div>
+              </SheetHeader>
+
+              <div className="flex-1 space-y-6 p-5">
+                <section>
+                  <SectionLabel>Endpoint URL</SectionLabel>
+                  <div className="flex items-center gap-2">
+                    <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-[13px]">
+                      {selected.targetUrl}
+                    </code>
+                    <CopyConfirmButton value={selected.targetUrl} label="Copy endpoint URL" iconOnly size="icon" />
+                  </div>
+                </section>
+
+                <section>
+                  <SectionLabel>Events</SectionLabel>
+                  <div className="flex flex-wrap gap-1">
+                    {parseEventTypes(selected.eventTypes).map((evt) => (
+                      <Badge key={evt} variant="outline" title={evt}>
+                        {shortEvent(evt)}
+                      </Badge>
+                    ))}
+                  </div>
+                </section>
+
+                <section>
+                  <SectionLabel>Details</SectionLabel>
+                  <DetailList>
+                    <DetailRow label="Enabled">
+                      <Switch
+                        checked={selected.enabled}
+                        onCheckedChange={() => void toggleEnabled(selected)}
+                        aria-label={selected.enabled ? "Disable webhook" : "Enable webhook"}
+                      />
+                    </DetailRow>
+                    <DetailRow label="Signing secret">
+                      <span className="flex items-center justify-end gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground" aria-label="Hidden">
+                          ••••••••••••
+                        </span>
+                        <Button variant="ghost" size="sm" onClick={() => setToRotate(selected)}>
+                          <ActionIcon.rotateKey size={14} />
+                          Rotate
+                        </Button>
+                      </span>
+                    </DetailRow>
+                    <DetailRow label="Bucket scope" mono={!!selected.bucketScope}>
+                      {selected.bucketScope || <span className="text-muted-foreground">All buckets</span>}
+                    </DetailRow>
+                    <DetailRow label="Created" mono>
+                      {formatDateTime(selected.createdAt)}
+                    </DetailRow>
+                    <DetailRow label="Last delivery" mono>
+                      {selected.lastDeliveryAt ? formatDateTime(selected.lastDeliveryAt) : "Never"}
+                    </DetailRow>
+                  </DetailList>
+                </section>
+
+                {selected.lastError && (
+                  <section
+                    role="alert"
+                    className="rounded-md border border-destructive/25 bg-destructive/10 p-3 text-sm"
+                  >
+                    <p className="flex items-center gap-2 font-medium text-destructive">
+                      <StatusIcon.error size={14} />
+                      Last error
+                    </p>
+                    <p className="mt-1 break-words font-mono text-xs text-foreground">{selected.lastError}</p>
+                  </section>
+                )}
+
+                <section>
+                  <SectionLabel
+                    action={
+                      <IconAction
+                        label="Refresh deliveries"
+                        icon={ActionIcon.refresh}
+                        onClick={() => void fetchDeliveries(selected.id)}
+                      />
+                    }
+                  >
+                    Recent deliveries
+                  </SectionLabel>
+                  {deliveriesLoading ? (
+                    <div className="space-y-2">
+                      {[0, 1, 2].map((i) => (
+                        <Skeleton key={i} className="h-8 w-full" />
+                      ))}
+                    </div>
+                  ) : deliveries.length === 0 ? (
+                    <p className="rounded-md border border-dashed border-border-strong px-3 py-6 text-center text-sm text-muted-foreground">
+                      No deliveries yet. Send a test event to check the endpoint.
+                    </p>
+                  ) : (
+                    <div className="overflow-hidden rounded-md border border-border">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Status</TableHead>
+                            <TableHead>HTTP</TableHead>
+                            <TableHead className="text-right">Tries</TableHead>
+                            <TableHead className="text-right">Time</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {deliveries.slice(0, 20).map((d) => (
+                            <TableRow key={d.id} title={d.lastError || d.eventId}>
+                              <TableCell>
+                                <DeliveryBadge status={d.status} />
+                              </TableCell>
+                              <TableCell className="font-mono text-xs">
+                                {d.lastHttpStatus ?? "—"}
+                                {d.lastDurationMs ? (
+                                  <span className="text-muted-foreground"> · {d.lastDurationMs}ms</span>
+                                ) : null}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs">{d.attemptCount}</TableCell>
+                              <TableCell
+                                className="whitespace-nowrap text-right font-mono text-xs text-muted-foreground"
+                                title={formatDateTime(d.createdAt)}
+                              >
+                                {formatRelative(d.createdAt)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </section>
+              </div>
+
+              <div className="border-t border-border p-5">
+                <AnimateIcon animateOnHover asChild>
+                  <Button
+                    variant="outline"
+                    className="w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() => setToDelete(selected)}
+                  >
+                    <ActionIcon.delete size={16} />
+                    Delete webhook
+                  </Button>
+                </AnimateIcon>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+
+      <CreateWebhookDialog open={createOpen} onOpenChange={setCreateOpen} onSuccess={() => void fetchWebhooks()} />
+
+      {/* Delete confirmation */}
+      <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="font-mono uppercase">
-              Delete Webhook
-            </AlertDialogTitle>
+            <AlertDialogTitle>Delete webhook?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete the webhook "
-              {webhookToDelete?.name}"? This will also delete all delivery
-              history. This action cannot be undone.
+              <span className="font-medium text-foreground">{toDelete?.name}</span> and its delivery history will be
+              removed. This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel className="font-mono uppercase text-xs">
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 font-mono uppercase text-xs"
-            >
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => void remove()}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Rotated Secret Dialog */}
-      <AlertDialog
-        open={!!rotatedSecret}
-        onOpenChange={() => {
-          setRotatedSecret(null);
-          setCopiedSecret(false);
-        }}
-      >
+      {/* Rotate confirmation */}
+      <AlertDialog open={!!toRotate} onOpenChange={(o) => !o && setToRotate(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="font-mono uppercase">
-              New Signing Secret
-            </AlertDialogTitle>
+            <AlertDialogTitle>Rotate signing secret?</AlertDialogTitle>
             <AlertDialogDescription>
-              Your webhook's signing secret has been rotated. Save the new
-              secret below — it will not be shown again.
+              The current secret for <span className="font-medium text-foreground">{toRotate?.name}</span> stops
+              working immediately. Deliveries will fail signature checks until your handler uses the new one.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="flex items-center gap-2 p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/30 my-2">
-            <AlertTriangle className="w-4 h-4 text-yellow-500 shrink-0" />
-            <p className="text-sm text-yellow-600 dark:text-yellow-400">
-              Update your webhook handler with this new secret.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <code className="flex-1 text-xs bg-muted px-3 py-2 rounded font-mono break-all">
-              {rotatedSecret}
-            </code>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="shrink-0"
-              onClick={handleCopySecret}
-            >
-              {copiedSecret ? (
-                <Check className="w-4 h-4 text-green-500" />
-              ) : (
-                <Copy className="w-4 h-4" />
-              )}
-            </Button>
-          </div>
           <AlertDialogFooter>
-            <AlertDialogAction
-              onClick={() => {
-                setRotatedSecret(null);
-                setCopiedSecret(false);
-              }}
-              className="font-mono uppercase text-xs"
-            >
-              Done
-            </AlertDialogAction>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void rotateSecret()}>Rotate secret</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* New secret, shown once */}
+      <Dialog open={!!rotatedSecret} onOpenChange={(o) => !o && setRotatedSecret(null)}>
+        <DialogContent
+          className="sm:max-w-lg"
+          onInteractOutside={(e) => e.preventDefault()}
+          onEscapeKeyDown={(e) => e.preventDefault()}
+        >
+          <DialogHeader>
+            <DialogTitle>New signing secret</DialogTitle>
+            <DialogDescription>Update your webhook handler with this secret.</DialogDescription>
+          </DialogHeader>
+          <WarningCallout title="This secret is shown only once">
+            Copy it now. If you lose it, rotate again to get a new one.
+          </WarningCallout>
+          {rotatedSecret && (
+            <div className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-[13px]">
+                {rotatedSecret}
+              </code>
+              <CopyConfirmButton value={rotatedSecret} label="Copy secret" iconOnly size="icon" />
+            </div>
+          )}
+          <DialogFooter>
+            <Button onClick={() => setRotatedSecret(null)}>I've saved the secret</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

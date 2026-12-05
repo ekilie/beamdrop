@@ -1,44 +1,26 @@
-import { useState, useEffect } from "react";
-import {
-  HardDrive,
-  Download,
-  Upload,
-  Activity,
-  TrendingUp,
-  BarChart3,
-  Clock,
-  RefreshCw,
-  ArrowUpFromLine,
-  ArrowDownToLine,
-} from "lucide-react";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CircleAlert } from "lucide-react";
+import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
+
+/* ------------------------------------------------------------------ */
+/* Data                                                                */
+/* ------------------------------------------------------------------ */
 
 interface SystemStats {
-  memory: {
-    total: number;
-    available: number;
-    used: number;
-    percent: number;
-  };
-  disk: {
-    total: number;
-    free: number;
-    used: number;
-    percent: number;
-  };
-  cpu: {
-    cores: number;
-    goroutines: number;
-  };
+  memory: { total: number; available: number; used: number; percent: number };
+  disk: { total: number; free: number; used: number; percent: number };
+  cpu: { cores: number; goroutines: number };
+}
+
+interface StorageUsage {
+  usedBytes: number;
+  totalBytes: number;
+  freeBytes: number;
+  allocatedBytes: number;
+  availableBytes: number;
+  usagePercent: number;
 }
 
 interface UsageStats {
@@ -48,332 +30,761 @@ interface UsageStats {
   bytesUploaded: number;
   bytesDownloaded: number;
   startTime: string;
+  storage?: StorageUsage;
   system?: SystemStats;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let size = bytes;
-  let unitIndex = 0;
-  while (size >= 1024 && unitIndex < units.length - 1) {
-    size /= 1024;
-    unitIndex++;
-  }
-  return `${size.toFixed(1)} ${units[unitIndex]}`;
+/** One snapshot of the server's cumulative counters. */
+interface Sample {
+  t: number;
+  requests: number;
+  downloads: number;
+  uploads: number;
+  bytesUp: number;
+  bytesDown: number;
 }
 
-function calculateUptime(startTime: string): string {
-  const start = new Date(startTime);
-  const now = new Date();
-  const diff = now.getTime() - start.getTime();
-  const minutes = Math.floor(diff / 60000);
+type Period = "15m" | "1h" | "24h";
+
+const PERIODS: { id: Period; label: string; ms: number; words: string }[] = [
+  { id: "15m", label: "15m", ms: 15 * 60_000, words: "15 minutes" },
+  { id: "1h", label: "1h", ms: 60 * 60_000, words: "hour" },
+  { id: "24h", label: "24h", ms: 24 * 60 * 60_000, words: "24 hours" },
+];
+
+/*
+ * The stats socket only reports cumulative counters (once a minute), so the
+ * dashboard keeps its own rolling history in localStorage. It is reset when
+ * the server restarts (different startTime), because the counters reset too.
+ */
+const HISTORY_KEY = "beamdrop.usage.history.v1";
+const HISTORY_MAX_AGE = 24 * 60 * 60_000;
+/** A gap longer than this between samples breaks the line instead of bridging it. */
+const GAP_MS = 5 * 60_000;
+
+interface StoredHistory {
+  startTime: string;
+  samples: Sample[];
+}
+
+function loadHistory(startTime: string): Sample[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as StoredHistory;
+    if (parsed.startTime !== startTime || !Array.isArray(parsed.samples)) return [];
+    const cutoff = Date.now() - HISTORY_MAX_AGE;
+    return parsed.samples.filter((s) => typeof s?.t === "number" && s.t >= cutoff);
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(startTime: string, samples: Sample[]) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify({ startTime, samples }));
+  } catch {
+    // storage full or unavailable: history just won't survive a reload
+  }
+}
+
+function toSample(s: UsageStats, t: number): Sample {
+  return {
+    t,
+    requests: s.requests ?? 0,
+    downloads: s.downloads ?? 0,
+    uploads: s.uploads ?? 0,
+    bytesUp: s.bytesUploaded ?? 0,
+    bytesDown: s.bytesDownloaded ?? 0,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Formatting                                                          */
+/* ------------------------------------------------------------------ */
+
+const intFmt = new Intl.NumberFormat();
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let size = bytes;
+  let i = 0;
+  while (size >= 1024 && i < units.length - 1) {
+    size /= 1024;
+    i++;
+  }
+  return `${size.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function formatRate(n: number): string {
+  if (n >= 100) return intFmt.format(Math.round(n));
+  if (n >= 10) return n.toFixed(1);
+  return n.toFixed(n === 0 ? 0 : 2);
+}
+
+function formatUptime(startTime: string): string {
+  const diff = Date.now() - new Date(startTime).getTime();
+  const minutes = Math.max(0, Math.floor(diff / 60_000));
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-  if (days > 0) return `${days}d ${hours % 24}h ${minutes % 60}m`;
+  if (days > 0) return `${days}d ${hours % 24}h`;
   if (hours > 0) return `${hours}h ${minutes % 60}m`;
   return `${minutes}m`;
 }
 
-interface StatCardProps {
-  title: string;
-  value: string;
-  subtitle?: string;
-  icon: React.ReactNode;
-  accent?: string;
-  badge?: string;
+function formatClock(t: number, withSeconds = false): string {
+  return new Date(t).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(withSeconds ? { second: "2-digit" } : {}),
+  });
 }
 
-function StatCard({ title, value, subtitle, icon, accent = "text-primary", badge }: StatCardProps) {
+/* ------------------------------------------------------------------ */
+/* Stat tile                                                           */
+/* ------------------------------------------------------------------ */
+
+function StatTile({
+  label,
+  value,
+  delta,
+  periodWords,
+}: {
+  label: string;
+  value: string | null;
+  delta: string | null;
+  periodWords: string;
+}) {
   return (
-    <Card>
-      <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-sm font-mono uppercase text-muted-foreground">
-            {title}
-          </CardTitle>
-          <div className={`p-2 rounded-lg bg-muted ${accent}`}>{icon}</div>
-        </div>
-      </CardHeader>
-      <CardContent>
-        <div className="text-2xl font-bold font-mono">{value}</div>
-        {subtitle && (
-          <p className="text-xs text-muted-foreground mt-1">{subtitle}</p>
-        )}
-        {badge && (
-          <Badge variant="outline" className="mt-2 text-xs">
-            {badge}
-          </Badge>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-interface ProgressCardProps {
-  title: string;
-  used: number;
-  total: number;
-  percent: number;
-  icon: React.ReactNode;
-  color: string;
-  bgColor: string;
-}
-
-function ProgressCard({ title, used, total, percent, icon, color, bgColor }: ProgressCardProps) {
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-sm font-mono uppercase text-muted-foreground">
-            {title}
-          </CardTitle>
-          <div className={`p-2 rounded-lg ${bgColor}`}>
-            <div className={color}>{icon}</div>
-          </div>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="flex items-end justify-between">
-          <span className="text-2xl font-bold font-mono">
-            {formatBytes(used)}
-          </span>
-          <span className={`text-sm font-mono font-medium ${color}`}>
-            {percent.toFixed(1)}%
-          </span>
-        </div>
-        <Progress value={Math.min(percent, 100)} className="h-2" />
-        <p className="text-xs text-muted-foreground">
-          {formatBytes(used)} used of {formatBytes(total)}
+    <div className="rounded-lg border border-border bg-card p-4 shadow-subtle">
+      <p className="eyebrow">{label}</p>
+      {value === null ? (
+        <Skeleton className="mt-2 h-8 w-24" />
+      ) : (
+        <p className="mt-1.5 font-mono text-2xl font-medium tabular-nums tracking-tight text-foreground">
+          {value}
         </p>
-      </CardContent>
-    </Card>
+      )}
+      <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
+        {delta === null ? (
+          <span>No change data yet</span>
+        ) : (
+          <>
+            <span className="text-foreground">{delta}</span> in the last {periodWords}
+          </>
+        )}
+      </p>
+    </div>
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* Line chart (hand-rolled SVG, token colours)                         */
+/* ------------------------------------------------------------------ */
+
+interface Series {
+  id: string;
+  label: string;
+  /** CSS colour, always a token: `hsl(var(--primary))`. */
+  color: string;
+  dashed?: boolean;
+  values: (number | null)[];
+}
+
+interface ChartProps {
+  title: string;
+  description: string;
+  times: number[];
+  series: Series[];
+  domain: [number, number];
+  format: (n: number) => string;
+  emptyHint: string;
+}
+
+const CHART_H = 200;
+const PAD = { top: 12, right: 12, bottom: 24, left: 52 };
+
+function niceMax(v: number): number {
+  if (v <= 0) return 1;
+  const exp = Math.pow(10, Math.floor(Math.log10(v)));
+  const f = v / exp;
+  const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
+  return nice * exp;
+}
+
+function useWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    const ro = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+function LineChart({ title, description, times, series, domain, format, emptyHint }: ChartProps) {
+  const [wrapRef, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+
+  const svgW = Math.max(0, width - 16);
+  const plotW = Math.max(0, svgW - PAD.left - PAD.right);
+  const plotH = CHART_H - PAD.top - PAD.bottom;
+  const [t0, t1] = domain;
+
+  const maxVal = niceMax(
+    Math.max(0, ...series.flatMap((s) => s.values.filter((v): v is number => v !== null))),
+  );
+  const x = (t: number) => PAD.left + ((t - t0) / (t1 - t0)) * plotW;
+  const y = (v: number) => PAD.top + plotH - (v / maxVal) * plotH;
+  const yTicks = [0, maxVal / 2, maxVal];
+
+  const pointCount = series[0]?.values.filter((v) => v !== null).length ?? 0;
+  const hasData = pointCount >= 1;
+
+  // Split each series into segments at gaps so we don't draw lines across downtime.
+  const paths = series.map((s) => {
+    const segs: string[] = [];
+    let cur: string[] = [];
+    let prevT: number | null = null;
+    s.values.forEach((v, i) => {
+      const t = times[i];
+      if (v === null || (prevT !== null && t - prevT > GAP_MS)) {
+        if (cur.length) segs.push(cur.join(" "));
+        cur = [];
+      }
+      if (v !== null) cur.push(`${cur.length ? "L" : "M"}${x(t).toFixed(1)},${y(v).toFixed(1)}`);
+      prevT = v === null ? null : t;
+    });
+    if (cur.length) segs.push(cur.join(" "));
+    return segs;
+  });
+
+  const onMove = (e: React.PointerEvent<SVGRectElement>) => {
+    if (!times.length) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - rect.left + PAD.left;
+    let best = -1;
+    let bestDist = Infinity;
+    times.forEach((t, i) => {
+      if (series.every((s) => s.values[i] === null)) return;
+      const d = Math.abs(x(t) - px);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    setHover(best >= 0 && bestDist < 40 ? best : null);
+  };
+
+  const latest = series.map((s) => {
+    for (let i = s.values.length - 1; i >= 0; i--) if (s.values[i] !== null) return s.values[i] as number;
+    return null;
+  });
+  const summary = series
+    .map((s, i) => `${s.label}: latest ${latest[i] === null ? "no data" : format(latest[i] as number)}`)
+    .join("; ");
+
+  const hoverX = hover !== null ? x(times[hover]) : 0;
+  const tooltipLeft = 8 + Math.min(Math.max(hoverX, 80), Math.max(80, svgW - 80));
+
+  return (
+    <section className="rounded-lg border border-border bg-card shadow-subtle">
+      <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 pt-4">
+        <div>
+          <h2 className="text-base font-semibold">{title}</h2>
+          <p className="text-xs text-muted-foreground">{description}</p>
+        </div>
+        {series.length > 1 && (
+          <ul className="flex items-center gap-4 text-xs text-muted-foreground" aria-label="Legend">
+            {series.map((s) => (
+              <li key={s.id} className="flex items-center gap-1.5">
+                <svg width="16" height="8" aria-hidden="true">
+                  <line
+                    x1="0"
+                    y1="4"
+                    x2="16"
+                    y2="4"
+                    stroke={s.color}
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeDasharray={s.dashed ? "4 3" : undefined}
+                  />
+                </svg>
+                {s.label}
+              </li>
+            ))}
+          </ul>
+        )}
+      </header>
+
+      <div ref={wrapRef} className="relative px-2 pb-3 pt-2">
+        {width > 0 && (
+          <svg
+            width={svgW}
+            height={CHART_H}
+            role="img"
+            aria-label={`${title}. ${summary}.`}
+            className="block overflow-visible"
+          >
+            {/* Plot well */}
+            <rect
+              x={PAD.left}
+              y={PAD.top}
+              width={plotW}
+              height={plotH}
+              rx={6}
+              fill="hsl(var(--surface-sunken))"
+            />
+            {yTicks.map((v) => (
+              <g key={v}>
+                <line
+                  x1={PAD.left}
+                  x2={PAD.left + plotW}
+                  y1={y(v)}
+                  y2={y(v)}
+                  stroke="hsl(var(--border))"
+                  strokeWidth={1}
+                />
+                <text
+                  x={PAD.left - 8}
+                  y={y(v)}
+                  dy="0.32em"
+                  textAnchor="end"
+                  className="fill-muted-foreground font-mono text-[11px] tabular-nums"
+                >
+                  {format(v)}
+                </text>
+              </g>
+            ))}
+            {[t0, (t0 + t1) / 2, t1].map((t, i) => (
+              <text
+                key={i}
+                x={i === 2 ? PAD.left + plotW : x(t)}
+                y={CHART_H - 6}
+                textAnchor={i === 0 ? "start" : i === 1 ? "middle" : "end"}
+                className="fill-muted-foreground font-mono text-[11px] tabular-nums"
+              >
+                {i === 2 ? "now" : formatClock(t)}
+              </text>
+            ))}
+
+            <g>
+              {/* Area under a single series only, so overlaps never muddy colours */}
+              {series.length === 1 &&
+                paths[0].map((d, i) => {
+                  const pts = d.split(" ");
+                  const first = pts[0].slice(1).split(",")[0];
+                  const last = pts[pts.length - 1].slice(1).split(",")[0];
+                  return (
+                    <path
+                      key={`a${i}`}
+                      d={`${d} L${last},${y(0)} L${first},${y(0)} Z`}
+                      fill={series[0].color}
+                      fillOpacity={0.1}
+                    />
+                  );
+                })}
+              {series.map((s, si) =>
+                paths[si].map((d, i) =>
+                  d.includes("L") ? (
+                    <path
+                      key={`${s.id}${i}`}
+                      d={d}
+                      fill="none"
+                      stroke={s.color}
+                      strokeWidth={2}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      strokeDasharray={s.dashed ? "5 4" : undefined}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  ) : (
+                    <circle
+                      key={`${s.id}${i}`}
+                      cx={Number(d.slice(1).split(",")[0])}
+                      cy={Number(d.slice(1).split(",")[1])}
+                      r={3}
+                      fill={s.color}
+                    />
+                  ),
+                ),
+              )}
+
+              {hover !== null && (
+                <g pointerEvents="none">
+                  <line
+                    x1={hoverX}
+                    x2={hoverX}
+                    y1={PAD.top}
+                    y2={PAD.top + plotH}
+                    stroke="hsl(var(--border-strong))"
+                    strokeWidth={1}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {series.map((s) =>
+                    s.values[hover] === null ? null : (
+                      <circle
+                        key={s.id}
+                        cx={hoverX}
+                        cy={y(s.values[hover] as number)}
+                        r={4}
+                        fill={s.color}
+                        stroke="hsl(var(--card))"
+                        strokeWidth={2}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ),
+                  )}
+                </g>
+              )}
+            </g>
+
+            <rect
+              x={PAD.left}
+              y={PAD.top}
+              width={plotW}
+              height={plotH}
+              fill="transparent"
+              onPointerMove={onMove}
+              onPointerLeave={() => setHover(null)}
+            />
+
+            {!hasData && (
+              <text
+                x={PAD.left + plotW / 2}
+                y={PAD.top + plotH / 2}
+                textAnchor="middle"
+                dy="0.32em"
+                className="fill-muted-foreground text-xs"
+              >
+                {emptyHint}
+              </text>
+            )}
+          </svg>
+        )}
+
+        {hover !== null && width > 0 && (
+          <div
+            className="pointer-events-none absolute top-0 z-10 min-w-36 -translate-x-1/2 rounded-md border border-border bg-popover px-2.5 py-2 text-xs shadow-medium"
+            style={{ left: tooltipLeft }}
+          >
+            <p className="mb-1 font-mono text-2xs text-muted-foreground">{formatClock(times[hover], true)}</p>
+            {series.map((s) => (
+              <p key={s.id} className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  <span className="inline-block h-0.5 w-3 rounded-sm" style={{ background: s.color }} aria-hidden="true" />
+                  {s.label}
+                </span>
+                <span className="font-mono tabular-nums text-foreground">
+                  {s.values[hover] === null ? "–" : format(s.values[hover] as number)}
+                </span>
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Meters                                                              */
+/* ------------------------------------------------------------------ */
+
+function Meter({ label, used, total, percent }: { label: string; used: number; total: number; percent: number }) {
+  const pct = Math.max(0, Math.min(100, percent || 0));
+  const level = pct >= 95 ? "critical" : pct >= 80 ? "high" : "ok";
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-sm font-medium">{label}</span>
+        <span className="font-mono text-sm tabular-nums">{pct.toFixed(1)}%</span>
+      </div>
+      <div
+        className="h-1.5 overflow-hidden rounded-sm bg-sunken"
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(pct)}
+      >
+        <div
+          className={cn(
+            "h-full rounded-sm transition-[width] duration-300 ease-smooth",
+            level === "critical" ? "bg-destructive" : level === "high" ? "bg-warning" : "bg-primary",
+          )}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3 font-mono text-xs tabular-nums text-muted-foreground">
+        <span>
+          {formatBytes(used)} of {formatBytes(total)}
+        </span>
+        {level !== "ok" && (
+          <span className={cn("flex items-center gap-1 font-sans", level === "critical" ? "text-destructive" : "text-warning")}>
+            <CircleAlert className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            {level === "critical" ? "Almost full" : "Running high"}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
 
 export function UsageDashboard() {
   const [stats, setStats] = useState<UsageStats | null>(null);
-  const [uptime, setUptime] = useState("0m");
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [samples, setSamples] = useState<Sample[]>([]);
+  const [connected, setConnected] = useState(false);
+  const [period, setPeriod] = useState<Period>("1h");
+  const [now, setNow] = useState(() => Date.now());
 
-  const connectWebSocket = () => {
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/stats`);
-
-    ws.onmessage = (e) => {
-      try {
-        const data: UsageStats = JSON.parse(e.data);
-        setStats(data);
-        setLastUpdated(new Date());
-      } catch {
-        // ignore parse errors
-      }
-    };
-
-    ws.onerror = (err) => {
-      console.error("Dashboard WebSocket error:", err);
-    };
-
-    return ws;
-  };
-
+  // Live stats socket with simple reconnect.
   useEffect(() => {
-    const ws = connectWebSocket();
-    return () => ws.close();
+    let ws: WebSocket | null = null;
+    let retry: number | undefined;
+    let disposed = false;
+
+    const connect = () => {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws/stats`);
+      ws.onopen = () => setConnected(true);
+      ws.onmessage = (e) => {
+        let data: UsageStats;
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          return;
+        }
+        if (typeof data?.requests !== "number" || !data.startTime) return;
+        const t = Date.now();
+        setStats(data);
+        setNow(t);
+        setSamples((prev) => {
+          const base = prev.length ? prev : loadHistory(data.startTime);
+          const next = [...base];
+          // Collapse samples that arrive within a few seconds (reconnects).
+          if (next.length && t - next[next.length - 1].t < 10_000) next.pop();
+          next.push(toSample(data, t));
+          const cutoff = t - HISTORY_MAX_AGE;
+          const trimmed = next.filter((s) => s.t >= cutoff);
+          saveHistory(data.startTime, trimmed);
+          return trimmed;
+        });
+      };
+      ws.onclose = () => {
+        setConnected(false);
+        if (!disposed) retry = window.setTimeout(connect, 5000);
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      window.clearTimeout(retry);
+      ws?.close();
+    };
   }, []);
 
+  // Keep the time axis sliding between socket ticks.
   useEffect(() => {
-    if (!stats?.startTime) return;
-    setUptime(calculateUptime(stats.startTime));
-    const interval = setInterval(() => {
-      setUptime(calculateUptime(stats.startTime));
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [stats?.startTime]);
+    const id = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
 
-  const handleRefresh = () => {
-    const ws = connectWebSocket();
-    setTimeout(() => ws.close(), 2000);
-  };
+  const periodDef = PERIODS.find((p) => p.id === period)!;
+  const domain: [number, number] = [now - periodDef.ms, now];
+
+  const view = useMemo(() => {
+    const inWindow = samples.filter((s) => s.t >= domain[0]);
+    // Counter at (or just before) the start of the window, for deltas.
+    const before = [...samples].reverse().find((s) => s.t < domain[0]);
+    const baseline = before ?? inWindow[0];
+    const last = samples[samples.length - 1];
+    const delta = (k: keyof Omit<Sample, "t">) =>
+      baseline && last && last !== baseline ? Math.max(0, last[k] - baseline[k]) : null;
+
+    // Per-minute rates between consecutive samples.
+    const times: number[] = [];
+    const req: (number | null)[] = [];
+    const up: (number | null)[] = [];
+    const down: (number | null)[] = [];
+    for (let i = 1; i < samples.length; i++) {
+      const a = samples[i - 1];
+      const b = samples[i];
+      if (b.t < domain[0]) continue;
+      const mins = (b.t - a.t) / 60_000;
+      times.push(b.t);
+      if (mins <= 0 || b.t - a.t > GAP_MS) {
+        req.push(null);
+        up.push(null);
+        down.push(null);
+        continue;
+      }
+      req.push(Math.max(0, b.requests - a.requests) / mins);
+      up.push(Math.max(0, b.bytesUp - a.bytesUp) / mins);
+      down.push(Math.max(0, b.bytesDown - a.bytesDown) / mins);
+    }
+    return {
+      times,
+      req,
+      up,
+      down,
+      delta: {
+        requests: delta("requests"),
+        downloads: delta("downloads"),
+        uploads: delta("uploads"),
+        bytes: (() => {
+          const u = delta("bytesUp");
+          const d = delta("bytesDown");
+          return u === null || d === null ? null : u + d;
+        })(),
+      },
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [samples, domain[0]]);
+
+  const storage = stats?.storage;
+  const storageLimit = storage
+    ? storage.allocatedBytes > 0
+      ? storage.allocatedBytes
+      : storage.totalBytes
+    : 0;
 
   return (
-    <div className="p-6 space-y-6 animate-fade-in">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-3xl font-bold font-mono uppercase tracking-wide">
-            Usage Dashboard
-          </h1>
-          <p className="text-muted-foreground mt-1">
-            Real-time storage, bandwidth, and request metrics
+    <div className="mx-auto w-full max-w-6xl space-y-6 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold">Usage</h1>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={cn(
+                  "inline-block size-1.5 rounded-full",
+                  connected ? "bg-success animate-pulse-dot" : "bg-muted-foreground",
+                )}
+                aria-hidden="true"
+              />
+              {connected ? "Live" : "Reconnecting…"}
+            </span>
+            {stats && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Up <span className="font-mono tabular-nums text-foreground">{formatUptime(stats.startTime)}</span>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>Totals since {new Date(stats.startTime).toLocaleDateString()}</span>
+              </>
+            )}
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          {lastUpdated && (
-            <span className="text-xs font-mono text-muted-foreground">
-              Updated {lastUpdated.toLocaleTimeString()}
-            </span>
-          )}
-          <Button onClick={handleRefresh} variant="outline" size="sm" className="gap-2">
-            <RefreshCw className="w-4 h-4" />
-            Refresh
-          </Button>
-        </div>
-      </div>
+        <ContinuousTabs
+          aria-label="Period"
+          tabs={PERIODS.map(({ id, label }) => ({ id, label }))}
+          activeId={period}
+          onChange={(id) => setPeriod(id as Period)}
+          className="self-start sm:self-auto"
+        />
+      </header>
 
-      {/* Activity summary cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          title="Total Requests"
-          value={stats ? stats.requests.toLocaleString() : "—"}
-          subtitle="Since server start"
-          icon={<Activity className="w-4 h-4" />}
-          accent="text-primary"
-          badge="All-time"
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile
+          label="Requests"
+          value={stats ? intFmt.format(stats.requests) : null}
+          delta={view.delta.requests === null ? null : `+${intFmt.format(view.delta.requests)}`}
+          periodWords={periodDef.words}
         />
-        <StatCard
-          title="Downloads"
-          value={stats ? stats.downloads.toLocaleString() : "—"}
-          subtitle="Files served"
-          icon={<Download className="w-4 h-4" />}
-          accent="text-blue-500"
+        <StatTile
+          label="Downloads"
+          value={stats ? intFmt.format(stats.downloads) : null}
+          delta={view.delta.downloads === null ? null : `+${intFmt.format(view.delta.downloads)}`}
+          periodWords={periodDef.words}
         />
-        <StatCard
-          title="Uploads"
-          value={stats ? stats.uploads.toLocaleString() : "—"}
-          subtitle="Files received"
-          icon={<Upload className="w-4 h-4" />}
-          accent="text-green-500"
+        <StatTile
+          label="Uploads"
+          value={stats ? intFmt.format(stats.uploads) : null}
+          delta={view.delta.uploads === null ? null : `+${intFmt.format(view.delta.uploads)}`}
+          periodWords={periodDef.words}
         />
-        <StatCard
-          title="Server Uptime"
-          value={uptime}
-          subtitle={stats ? `Since ${new Date(stats.startTime).toLocaleDateString()}` : "—"}
-          icon={<Clock className="w-4 h-4" />}
-          accent="text-purple-500"
+        <StatTile
+          label="Transferred"
+          value={stats ? formatBytes((stats.bytesUploaded || 0) + (stats.bytesDownloaded || 0)) : null}
+          delta={view.delta.bytes === null ? null : `+${formatBytes(view.delta.bytes)}`}
+          periodWords={periodDef.words}
         />
       </div>
 
-      {/* Bandwidth section */}
-      <div>
-        <h2 className="text-lg font-bold font-mono uppercase tracking-wide mb-4 flex items-center gap-2">
-          <BarChart3 className="w-5 h-5 text-primary" />
-          Bandwidth
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <StatCard
-            title="Data Uploaded"
-            value={stats ? formatBytes(stats.bytesUploaded) : "—"}
-            subtitle="Total bytes received from clients"
-            icon={<ArrowUpFromLine className="w-4 h-4" />}
-            accent="text-green-500"
-          />
-          <StatCard
-            title="Data Downloaded"
-            value={stats ? formatBytes(stats.bytesDownloaded) : "—"}
-            subtitle="Total bytes served to clients"
-            icon={<ArrowDownToLine className="w-4 h-4" />}
-            accent="text-blue-500"
-          />
-          <StatCard
-            title="Total Transfer"
-            value={stats ? formatBytes((stats.bytesUploaded || 0) + (stats.bytesDownloaded || 0)) : "—"}
-            subtitle="Combined in + out bandwidth"
-            icon={<TrendingUp className="w-4 h-4" />}
-            accent="text-orange-500"
-          />
-        </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <LineChart
+          title="Requests"
+          description="Requests per minute"
+          times={view.times}
+          domain={domain}
+          format={formatRate}
+          emptyHint="Collecting data. The server reports once a minute."
+          series={[{ id: "req", label: "Requests", color: "hsl(var(--primary))", values: view.req }]}
+        />
+        <LineChart
+          title="Bandwidth"
+          description="Bytes per minute"
+          times={view.times}
+          domain={domain}
+          format={formatBytes}
+          emptyHint="Collecting data. The server reports once a minute."
+          series={[
+            { id: "down", label: "Downloaded", color: "hsl(var(--primary))", values: view.down },
+            { id: "up", label: "Uploaded", color: "hsl(var(--info))", dashed: true, values: view.up },
+          ]}
+        />
       </div>
 
-      {/* Storage & System Resources */}
-      {stats?.system && (
-        <div>
-          <h2 className="text-lg font-bold font-mono uppercase tracking-wide mb-4 flex items-center gap-2">
-            <HardDrive className="w-5 h-5 text-primary" />
-            Storage & System Resources
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <ProgressCard
-              title="Disk Storage"
-              used={stats.system.disk.used}
-              total={stats.system.disk.total}
-              percent={stats.system.disk.percent}
-              icon={<HardDrive className="w-4 h-4" />}
-              color="text-green-500"
-              bgColor="bg-green-500/10"
-            />
-            <ProgressCard
-              title="Memory Usage"
-              used={stats.system.memory.used}
-              total={stats.system.memory.total}
-              percent={stats.system.memory.percent}
-              icon={<Activity className="w-4 h-4" />}
-              color="text-blue-500"
-              bgColor="bg-blue-500/10"
-            />
-            <Card>
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm font-mono uppercase text-muted-foreground">
-                    CPU / Runtime
-                  </CardTitle>
-                  <div className="p-2 rounded-lg bg-purple-500/10">
-                    <Activity className="w-4 h-4 text-purple-500" />
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="text-2xl font-bold font-mono">
-                  {stats.system.cpu.cores} cores
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground font-mono">Goroutines</span>
-                  <Badge variant="outline" className="font-mono">
-                    {stats.system.cpu.goroutines}
-                  </Badge>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground font-mono">Disk Free</span>
-                  <span className="font-mono text-green-500">
-                    {formatBytes(stats.system.disk.free)}
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
+      {(storage || stats?.system) && (
+        <section className="rounded-lg border border-border bg-card p-5 shadow-subtle">
+          <h2 className="text-base font-semibold">Storage and system</h2>
+          <div className="mt-4 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+            {storage && storageLimit > 0 && (
+              <Meter
+                label={storage.allocatedBytes > 0 ? "Storage quota" : "Shared folder"}
+                used={storage.usedBytes}
+                total={storageLimit}
+                percent={storage.usagePercent}
+              />
+            )}
+            {stats?.system && (
+              <>
+                <Meter
+                  label="Disk"
+                  used={stats.system.disk.used}
+                  total={stats.system.disk.total}
+                  percent={stats.system.disk.percent}
+                />
+                <Meter
+                  label="Memory"
+                  used={stats.system.memory.used}
+                  total={stats.system.memory.total}
+                  percent={stats.system.memory.percent}
+                />
+                <dl className="grid grid-cols-[auto_1fr] content-start gap-x-4 gap-y-2 text-sm">
+                  <dt className="text-muted-foreground">CPU cores</dt>
+                  <dd className="text-right font-mono tabular-nums">{stats.system.cpu.cores}</dd>
+                  <dt className="text-muted-foreground">Goroutines</dt>
+                  <dd className="text-right font-mono tabular-nums">{intFmt.format(stats.system.cpu.goroutines)}</dd>
+                  <dt className="text-muted-foreground">Disk free</dt>
+                  <dd className="text-right font-mono tabular-nums">{formatBytes(stats.system.disk.free)}</dd>
+                </dl>
+              </>
+            )}
           </div>
-        </div>
-      )}
-
-      {/* Quick stats summary */}
-      {stats && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="font-mono uppercase text-sm">Summary</CardTitle>
-            <CardDescription>Overview of all activity since server start</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
-              <div>
-                <div className="text-2xl font-bold font-mono text-primary">{stats.requests.toLocaleString()}</div>
-                <div className="text-xs text-muted-foreground font-mono uppercase mt-1">Requests</div>
-              </div>
-              <div>
-                <div className="text-2xl font-bold font-mono text-blue-500">{stats.downloads.toLocaleString()}</div>
-                <div className="text-xs text-muted-foreground font-mono uppercase mt-1">Downloads</div>
-              </div>
-              <div>
-                <div className="text-2xl font-bold font-mono text-green-500">{stats.uploads.toLocaleString()}</div>
-                <div className="text-xs text-muted-foreground font-mono uppercase mt-1">Uploads</div>
-              </div>
-              <div>
-                <div className="text-2xl font-bold font-mono text-orange-500">
-                  {formatBytes((stats.bytesUploaded || 0) + (stats.bytesDownloaded || 0))}
-                </div>
-                <div className="text-xs text-muted-foreground font-mono uppercase mt-1">Bandwidth</div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+        </section>
       )}
     </div>
   );

@@ -1,23 +1,19 @@
 const Footer = () => {
   return (
-    <footer className="mt-16 border-t-2 border-border bg-card animate-fade-in">
-      <div className="container mx-auto px-4 sm:px-6 py-6">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <p className="font-mono text-xs text-muted-foreground uppercase tracking-wide text-center sm:text-left">
-            Crafted By •{" "}
-            <a
-              href="http://github.com/tacheraSasi"
-              className="text-primary hover:underline transition-smooth"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Tachera Sasi
-            </a>
-          </p>
-          <p className="font-mono text-xs text-muted-foreground uppercase tracking-wide">
-            BeamDrop • File Server
-          </p>
-        </div>
+    <footer className="mt-12 border-t border-border">
+      <div className="flex flex-col items-center justify-between gap-2 px-4 py-5 text-xs text-muted-foreground sm:flex-row md:px-6">
+        <p>
+          Crafted by{" "}
+          <a
+            href="https://github.com/tacheraSasi"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-foreground underline-offset-4 transition-colors duration-150 hover:text-primary hover:underline"
+          >
+            Tachera Sasi
+          </a>
+        </p>
+        <p className="font-mono text-2xs">beamdrop · self-hosted file server</p>
       </div>
     </footer>
   );

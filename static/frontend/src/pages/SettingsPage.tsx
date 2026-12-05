@@ -1,153 +1,188 @@
-import {
-    Settings,
-    Monitor,
-    Moon,
-    Sun,
-    Info,
-    Server,
-    Palette,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
-import { Theme, useTheme } from "@/components/ThemeProvider";
+import { useId, type KeyboardEvent, type ReactNode } from "react";
+import { Monitor, Moon, Sun, type LucideIcon } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
+import { type Theme, useTheme } from "@/components/ThemeProvider";
 import { useSettings } from "@/context/settings";
+import { cn } from "@/lib/utils";
+
+const THEME_OPTIONS: { value: Theme; label: string; icon: LucideIcon }[] = [
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+  { value: "system", label: "System", icon: Monitor },
+];
+
+function Section({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section
+      aria-labelledby={id}
+      className="grid gap-4 border-t border-border py-8 first:border-t-0 first:pt-0 md:grid-cols-[200px_1fr] md:gap-10"
+    >
+      <div>
+        <h2 id={id} className="eyebrow">
+          {title}
+        </h2>
+        <p className="mt-2 text-sm text-muted-foreground">{description}</p>
+      </div>
+      <div className="min-w-0">{children}</div>
+    </section>
+  );
+}
+
+function SwitchRow({
+  label,
+  description,
+  checked,
+  onCheckedChange,
+}: {
+  label: string;
+  description: string;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-start justify-between gap-6 rounded-lg border border-border bg-card p-4">
+      <div className="min-w-0">
+        <label htmlFor={id} className="text-sm font-medium text-foreground">
+          {label}
+        </label>
+        <p id={`${id}-desc`} className="mt-0.5 text-sm text-muted-foreground">
+          {description}
+        </p>
+      </div>
+      <Switch
+        id={id}
+        aria-describedby={`${id}-desc`}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        className="mt-0.5"
+      />
+    </div>
+  );
+}
+
+function ThemePicker() {
+  const { theme, setTheme } = useTheme();
+
+  // Radio-group keyboard model: arrows move and select, one tab stop.
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step =
+      e.key === "ArrowRight" || e.key === "ArrowDown"
+        ? 1
+        : e.key === "ArrowLeft" || e.key === "ArrowUp"
+          ? -1
+          : 0;
+    if (!step) return;
+    e.preventDefault();
+    const i = THEME_OPTIONS.findIndex((o) => o.value === theme);
+    const next =
+      THEME_OPTIONS[(i + step + THEME_OPTIONS.length) % THEME_OPTIONS.length];
+    setTheme(next.value);
+    e.currentTarget
+      .querySelector<HTMLButtonElement>(`[data-value="${next.value}"]`)
+      ?.focus();
+  };
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Theme"
+      onKeyDown={onKeyDown}
+      className="grid max-w-md grid-cols-3 gap-2"
+    >
+      {THEME_OPTIONS.map(({ value, label, icon: Icon }) => {
+        const active = theme === value;
+        return (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-value={value}
+            tabIndex={active ? 0 : -1}
+            onClick={() => setTheme(value)}
+            className={cn(
+              "flex flex-col items-start gap-3 rounded-lg border bg-card p-3 text-left text-sm transition-colors duration-150 ease-smooth",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+              active
+                ? "border-primary bg-primary-soft text-foreground"
+                : "border-border text-muted-foreground hover:border-border-strong hover:text-foreground",
+            )}
+          >
+            <Icon
+              className={cn("size-4", active && "text-primary")}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span className="font-medium">{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function SettingsPage() {
-    const { theme, setTheme } = useTheme();
-    const { showHiddenFiles, setShowHiddenFiles } = useSettings();
+  const { showHiddenFiles, setShowHiddenFiles } = useSettings();
 
-    const themeOptions = [
-        { value: "light", label: "Light", icon: Sun },
-        { value: "dark", label: "Dark", icon: Moon },
-        { value: "system", label: "System", icon: Monitor },
-    ];
+  return (
+    <div className="mx-auto w-full max-w-4xl px-4 py-6 animate-fade-in md:px-6">
+      <header className="mb-8">
+        <h1 className="text-2xl font-semibold text-foreground">Settings</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Preferences for this browser. They are stored locally and do not
+          change the server.
+        </p>
+      </header>
 
-    return (
-        <div className="max-w-2xl mx-auto p-6 space-y-8 animate-fade-in">
-            {/* Page Header */}
-            <div>
-                <h1 className="text-2xl font-bold font-mono uppercase tracking-wide text-foreground flex items-center gap-3">
-                    <Settings className="w-6 h-6" />
-                    Settings
-                </h1>
-                <p className="text-muted-foreground font-mono text-sm mt-1">
-                    CONFIGURE YOUR BEAMDROP INSTANCE
-                </p>
-            </div>
+      <Section
+        title="Appearance"
+        description="Pick a theme, or follow your system setting."
+      >
+        <ThemePicker />
+      </Section>
 
-            <Separator />
+      <Section title="Files" description="How the file browser lists items.">
+        <SwitchRow
+          label="Show hidden files"
+          description="Display files and folders whose names start with a dot."
+          checked={showHiddenFiles}
+          onCheckedChange={setShowHiddenFiles}
+        />
+      </Section>
 
-            {/* Appearance */}
-            <section className="space-y-4">
-                <div className="flex items-center gap-2">
-                    <Palette className="w-5 h-5 text-primary" />
-                    <h2 className="text-lg font-semibold font-mono uppercase tracking-wide text-foreground">
-                        Appearance
-                    </h2>
-                </div>
-
-                <Card className="p-5 bg-card border border-border">
-                    <div className="space-y-4">
-                        <div className="flex items-center justify-between">
-                            <span className="text-sm font-mono text-foreground/80">
-                                THEME
-                            </span>
-                            <Badge variant="outline" className="font-mono text-xs">
-                                {theme.toUpperCase()}
-                            </Badge>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-3">
-                            {themeOptions.map((option) => {
-                                const Icon = option.icon;
-                                const isActive = theme === option.value;
-                                return (
-                                    <Button
-                                        key={option.value}
-                                        variant={isActive ? "default" : "outline"}
-                                        size="sm"
-                                        onClick={() => setTheme(option.value as Theme)}
-                                        className={`flex items-center gap-2 font-mono text-xs h-10 ${isActive
-                                                ? "bg-primary text-primary-foreground border-border"
-                                                : "hover:bg-primary"
-                                            }`}
-                                    >
-                                        <Icon className="w-4 h-4" />
-                                        {option.label.toUpperCase()}
-                                    </Button>
-                                );
-                            })}
-                        </div>
-                    </div>
-                </Card>
-            </section>
-
-            {/* Configurations */}
-            <section className="space-y-4">
-                <div className="flex items-center gap-2">
-                    <Server className="w-5 h-5 text-primary" />
-                    <h2 className="text-lg font-semibold font-mono uppercase tracking-wide text-foreground">
-                        Configurations
-                    </h2>
-                </div>
-
-                <Card className="p-5 bg-card border border-border">
-                    <div className="space-y-4">
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <span className="text-sm font-mono text-foreground/80 block">
-                                    SHOW HIDDEN FILES
-                                </span>
-                                <span className="text-xs font-mono text-muted-foreground">
-                                    Display files and folders starting with a dot
-                                </span>
-                            </div>
-                            <Switch
-                                checked={showHiddenFiles}
-                                onCheckedChange={setShowHiddenFiles}
-                            />
-                        </div>
-                    </div>
-                </Card>
-            </section>
-
-            {/* About */}
-            <section className="space-y-4">
-                <div className="flex items-center gap-2">
-                    <Info className="w-5 h-5 text-primary" />
-                    <h2 className="text-lg font-semibold font-mono uppercase tracking-wide text-foreground">
-                        About
-                    </h2>
-                </div>
-
-                <Card className="p-5 bg-card border border-border">
-                    <div className="space-y-3">
-                        <h4 className="font-bold font-mono text-sm uppercase tracking-wide text-foreground">
-                            Credits
-                        </h4>
-                        <p className="text-sm font-mono text-muted-foreground leading-relaxed">
-                            Developed by{" "}
-                            <a
-                                href="https://github.com/tacherasasi"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="underline text-primary hover:text-primary/80 transition-colors"
-                            >
-                                Tacherasasi
-                            </a>
-                            .
-                        </p>
-                        <div className="pt-2">
-                            <Badge variant="outline" className="font-mono text-xs">
-                                FILE SERVER
-                            </Badge>
-                        </div>
-                    </div>
-                </Card>
-            </section>
+      <Section title="About" description="Beamdrop is a self-hosted file server.">
+        <div className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
+          Developed by{" "}
+          <a
+            href="https://github.com/tacherasasi"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary underline-offset-4 hover:underline"
+          >
+            Tachera Sasi
+          </a>
+          . Source and issues on{" "}
+          <a
+            href="https://github.com/ekilie/beamdrop"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary underline-offset-4 hover:underline"
+          >
+            GitHub
+          </a>
+          .
         </div>
-    );
+      </Section>
+    </div>
+  );
 }

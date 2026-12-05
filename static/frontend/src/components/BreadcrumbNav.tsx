@@ -1,20 +1,13 @@
-import React from "react";
+import { Check, ChevronDown, ChevronRight, Folder } from "lucide-react";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Folder,
-  Home,
-} from "lucide-react";
+import { PlaceIcon } from "@/components/icons/actions";
 import { cn } from "@/lib/utils";
 
 interface BreadcrumbNavProps {
@@ -23,131 +16,160 @@ interface BreadcrumbNavProps {
   className?: string;
 }
 
+/** Segments shown inline before the middle of a deep path folds into "…". */
+const MAX_INLINE = 3;
+
+const segmentClass =
+  "h-7 max-w-[180px] gap-1.5 px-2 font-normal text-muted-foreground hover:text-foreground";
+
 export function BreadcrumbNav({
   currentPath,
   onNavigate,
   className,
 }: BreadcrumbNavProps) {
-  const pathParts =
+  const parts =
     currentPath === "." ? [] : currentPath.split("/").filter(Boolean);
-  const currentLabel =
-    pathParts.length > 0 ? pathParts[pathParts.length - 1] : "ROOT";
+  const lastIndex = parts.length - 1;
 
-  const handleNavigate = (index: number) => {
-    if (index === -1) {
-      onNavigate(".");
-    } else {
-      const newPath = pathParts.slice(0, index + 1).join("/");
-      onNavigate(newPath);
-    }
-  };
+  const go = (index: number) =>
+    onNavigate(index < 0 ? "." : parts.slice(0, index + 1).join("/"));
+
+  // Deep paths: root / … / parent / current
+  const folded = parts.length > MAX_INLINE;
+  const hidden = folded ? parts.slice(0, parts.length - 2) : [];
+  const visibleStart = folded ? parts.length - 2 : 0;
+
+  const separator = (
+    <ChevronRight
+      aria-hidden="true"
+      className="size-3.5 shrink-0 text-border-strong"
+      strokeWidth={1.75}
+    />
+  );
 
   return (
-    <div className={cn("min-w-0 w-full md:w-auto", className)}>
-      {/* Mobile: a compact trigger with a vertical location menu */}
+    <nav aria-label="Folder path" className={cn("min-w-0", className)}>
+      {/* Mobile: one trigger with the full path in a menu */}
       <div className="md:hidden">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               variant="outline"
               size="sm"
-              className="w-full justify-between gap-3 h-auto px-3 py-2 font-mono"
+              className="w-full max-w-full justify-between gap-2"
             >
               <span className="flex min-w-0 items-center gap-2">
-                {pathParts.length > 0 ? (
-                  <Folder className="w-4 h-4 flex-shrink-0 text-primary" />
+                {parts.length ? (
+                  <Folder className="size-4 shrink-0 text-primary" strokeWidth={1.75} />
                 ) : (
-                  <Home className="w-4 h-4 flex-shrink-0 text-primary" />
+                  <PlaceIcon.files size={16} className="shrink-0 text-primary" />
                 )}
-                <span className="truncate text-xs font-bold uppercase tracking-wide">
-                  {currentLabel}
+                <span className="truncate">
+                  {parts.length ? parts[lastIndex] : "Files"}
                 </span>
               </span>
-              <ChevronDown className="w-4 h-4 flex-shrink-0 text-muted-foreground" />
+              <ChevronDown className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="w-64 max-w-[calc(100vw-2rem)]"
-          >
-            <DropdownMenuLabel className="font-mono text-xs uppercase tracking-wide">
-              Location
-            </DropdownMenuLabel>
-            <DropdownMenuItem
-              onSelect={() => handleNavigate(-1)}
-              className={cn(
-                "gap-2 font-mono text-xs uppercase tracking-wide",
-                pathParts.length === 0 && "bg-accent text-accent-foreground",
-              )}
-            >
-              <Home className="w-4 h-4" />
-              <span className="truncate">Root</span>
-              {pathParts.length === 0 && (
-                <Check className="ml-auto w-4 h-4" />
-              )}
+          <DropdownMenuContent align="start" className="w-64 max-w-[calc(100vw-2rem)]">
+            <DropdownMenuItem onSelect={() => go(-1)} className="gap-2">
+              <PlaceIcon.files size={16} />
+              <span className="truncate">Files</span>
+              {parts.length === 0 && <Check className="ml-auto size-4" />}
             </DropdownMenuItem>
-
-            {pathParts.length > 0 && <DropdownMenuSeparator />}
-
-            {pathParts.map((part, index) => {
-              const isCurrent = index === pathParts.length - 1;
-
-              return (
-                <DropdownMenuItem
-                  key={`${part}-${index}`}
-                  onSelect={() => handleNavigate(index)}
-                  className={cn(
-                    "gap-2 font-mono text-xs",
-                    isCurrent && "bg-accent text-accent-foreground",
-                  )}
-                  style={{ paddingLeft: `${(index + 1) * 12 + 8}px` }}
-                >
-                  <Folder className="w-4 h-4 flex-shrink-0" />
-                  <span className="truncate">{part}</span>
-                  {isCurrent && <Check className="ml-auto w-4 h-4" />}
-                </DropdownMenuItem>
-              );
-            })}
+            {parts.map((part, index) => (
+              <DropdownMenuItem
+                key={`${part}-${index}`}
+                onSelect={() => go(index)}
+                className="gap-2"
+                style={{ paddingLeft: `${(index + 1) * 12 + 8}px` }}
+              >
+                <Folder className="size-4 shrink-0" strokeWidth={1.75} />
+                <span className="truncate font-mono text-xs">{part}</span>
+                {index === lastIndex && <Check className="ml-auto size-4" />}
+              </DropdownMenuItem>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
 
-      {/* Desktop: inline breadcrumbs with horizontal scrolling for deep paths */}
-      <div className="hidden md:block overflow-x-auto scrollbar-thin scrollbar-thumb-muted scrollbar-track-transparent animate-fade-in">
-        <nav className="flex items-center gap-1 text-sm min-w-max py-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => handleNavigate(-1)}
-            className="flex items-center gap-2 px-3 py-2 h-auto font-mono text-xs hover:bg-muted flex-shrink-0 transition-smooth hover-lift rounded-md"
-          >
-            <Home className="w-4 h-4" />
-            <span className="uppercase font-bold tracking-wide">ROOT</span>
-          </Button>
+      {/* Desktop: inline crumbs, middle folds into a menu on deep paths */}
+      <ol className="hidden min-w-0 items-center gap-0.5 text-sm md:flex">
+        <li className="shrink-0">
+          <AnimateIcon animateOnHover asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => go(-1)}
+              aria-current={parts.length === 0 ? "page" : undefined}
+              className={cn(
+                segmentClass,
+                parts.length === 0 && "font-medium text-foreground",
+              )}
+            >
+              <PlaceIcon.files size={16} />
+              Files
+            </Button>
+          </AnimateIcon>
+        </li>
 
-          {pathParts.map((part, index) => (
-            <React.Fragment key={`${part}-${index}`}>
-              <ChevronRight className="w-4 h-4 text-muted-foreground flex-shrink-0 animate-fade-in" />
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => handleNavigate(index)}
-                className={cn(
-                  "flex items-center gap-2 px-3 py-2 h-auto font-mono text-xs hover:bg-muted flex-shrink-0 transition-smooth hover-lift rounded-md animate-fade-in",
-                  index === pathParts.length - 1 && "bg-muted/60",
-                )}
-                style={{ animationDelay: `${index * 50}ms` }}
-                title={part}
-              >
-                <Folder className="w-4 h-4" />
-                <span className="uppercase font-bold tracking-wide max-w-[100px] sm:max-w-[150px] truncate">
-                  {part}
-                </span>
-              </Button>
-            </React.Fragment>
-          ))}
-        </nav>
-      </div>
-    </div>
+        {folded && (
+          <li className="flex shrink-0 items-center gap-0.5">
+            {separator}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Show hidden path segments"
+                  className="h-7 px-2 font-mono text-muted-foreground hover:text-foreground"
+                >
+                  …
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-w-xs">
+                {hidden.map((part, index) => (
+                  <DropdownMenuItem
+                    key={`${part}-${index}`}
+                    onSelect={() => go(index)}
+                    className="gap-2"
+                  >
+                    <Folder className="size-4 shrink-0" strokeWidth={1.75} />
+                    <span className="truncate font-mono text-xs">{part}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </li>
+        )}
+
+        {parts.slice(visibleStart).map((part, i) => {
+          const index = visibleStart + i;
+          const isCurrent = index === lastIndex;
+          return (
+            <li
+              key={`${part}-${index}`}
+              className="flex min-w-0 items-center gap-0.5"
+            >
+                {separator}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => go(index)}
+                  aria-current={isCurrent ? "page" : undefined}
+                  title={part}
+                  className={cn(
+                    segmentClass,
+                    "min-w-0 font-mono text-xs",
+                    isCurrent && "font-medium text-foreground",
+                  )}
+                >
+                  <span className="truncate">{part}</span>
+                </Button>
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
   );
 }

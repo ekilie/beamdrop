@@ -36,10 +36,12 @@ import { MoveRight } from "@/components/animate-ui/icons/move-right";
 import { Pencil } from "@/components/animate-ui/icons/pencil";
 import { PlugZap } from "@/components/animate-ui/icons/plug-zap";
 import { Plus } from "@/components/animate-ui/icons/plus";
+import { Power } from "@/components/animate-ui/icons/power";
 import { RefreshCw } from "@/components/animate-ui/icons/refresh-cw";
 import { RotateCcwKey } from "@/components/animate-ui/icons/rotate-ccw-key";
 import { Scroll } from "@/components/animate-ui/icons/scroll";
 import { Search } from "@/components/animate-ui/icons/search";
+import { Send } from "@/components/animate-ui/icons/send";
 import { Settings } from "@/components/animate-ui/icons/settings";
 import { Share2 } from "@/components/animate-ui/icons/share-2";
 import { SlidersHorizontal } from "@/components/animate-ui/icons/sliders-horizontal";
@@ -75,6 +77,8 @@ export const ActionIcon = {
   details: Info,
   protect: Lock,
   rotateKey: RotateCcwKey,
+  sendTest: Send,
+  toggleEnabled: Power,
   signOut: LogOut,
 } as const;
 

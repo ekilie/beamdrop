@@ -23,13 +23,14 @@
     <meta name="twitter:title" content="BeamDrop Self-Hosted File Storage" />
     <meta name="twitter:description" content="Your private, self-hosted file storage server. Upload, download, and share files securely." />
 
-    <!-- Favicon -->
-    <link rel="icon" type="image/x-icon" href="https://beamdrop.cloud/favicon.ico" />
-    <link rel="apple-touch-icon" href="https://beamdrop.cloud/favicon.ico" />
+    <!-- Favicon: served locally (CSP img-src 'self'); SVG adapts to dark mode -->
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="alternate icon" href="/favicon.ico" sizes="any" />
 
-    <!-- Theme Color -->
-    <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <!-- Theme colour: matches --background in each theme -->
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#12100f" media="(prefers-color-scheme: dark)" />
   </head>
 
   <body>

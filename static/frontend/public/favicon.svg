@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .tile { fill: #84492a; }
+    .drop { fill: #faf8f4; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #d48f5e; }
+      .drop { fill: #1a120d; }
+    }
+  </style>
+  <rect class="tile" width="32" height="32" rx="8"/>
+  <path class="drop" d="M16 6.5S9.25 13.9 9.25 18.6a6.75 6.75 0 0 0 13.5 0C22.75 13.9 16 6.5 16 6.5Z"/>
+  <rect class="tile" x="11.25" y="17.4" width="9.5" height="1.8" rx=".9"/>
+  <rect class="tile" x="13.5" y="20.6" width="5" height="1.8" rx=".9"/>
+</svg>

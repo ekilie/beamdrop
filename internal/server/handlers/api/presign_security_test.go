@@ -108,3 +108,28 @@ func TestPresignCreate_UsesAuthenticatedKeyAsCreator(t *testing.T) {
 func contextWithAccessKey(r *http.Request, id string) context.Context {
 	return context.WithValue(r.Context(), reqctx.AccessKeyIDKey, id)
 }
+
+// DELETE /api/v1/presign?token=<t> revokes a presigned URL. Its "token" query
+// parameter names the URL to revoke; it must not be mistaken for presigned
+// authentication (which only applies to object paths), or every revoke in
+// this documented form is rejected with 403.
+func TestPresignRevoke_TokenQueryUsesHeaderAuth(t *testing.T) {
+	setupMiddlewareTestDB(t)
+	key, secret, err := db.CreateAPIKey("admin", "read,write", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The signature covers the path only, not the query string.
+	req := newSignedRequest(http.MethodDelete, "/api/v1/presign", key.AccessKeyID, secret)
+	req.URL.RawQuery = "token=abc123"
+	if code, called := runMiddleware(t, req); !called {
+		t.Fatalf("signed revoke with ?token= should reach the handler, got %d", code)
+	}
+
+	// Without credentials the request must still be rejected.
+	unsigned := httptest.NewRequest(http.MethodDelete, "/api/v1/presign?token=abc123", nil)
+	if code, called := runMiddleware(t, unsigned); called || code < 400 {
+		t.Fatalf("unsigned revoke must be rejected, got %d called=%v", code, called)
+	}
+}

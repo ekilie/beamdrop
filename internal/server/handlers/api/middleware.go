@@ -51,8 +51,11 @@ func (m *APIAuthMiddleware) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Check for presigned URL token
-		if token := r.URL.Query().Get("token"); token != "" {
+		// Presigned URL token. Presigned URLs only ever address objects, so
+		// the check is limited to object paths; elsewhere "token" is an
+		// ordinary parameter (e.g. DELETE /api/v1/presign?token=… names the
+		// URL to revoke) and the request uses header authentication.
+		if token := r.URL.Query().Get("token"); token != "" && strings.HasPrefix(r.URL.Path, "/api/v1/buckets/") {
 			apiKey, ok := m.verifyPresignedToken(r, token)
 			if !ok {
 				errors.Forbidden("Invalid or expired presigned URL").WriteHTTPResponse(w)

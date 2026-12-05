@@ -227,17 +227,18 @@ func TestRateLimiter_XForwardedFor(t *testing.T) {
 	// First request with X-Forwarded-For
 	req := httptest.NewRequest(http.MethodGet, "/files", nil)
 	req.RemoteAddr = "127.0.0.1:9999"
-	req.Header.Set("X-Forwarded-For", "203.0.113.50, 70.41.3.18")
+	req.Header.Set("X-Forwarded-For", "203.0.113.50")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 
-	// Second request from same forwarded IP – should be limited
+	// Second request from the same client, which prepends a spoofed address
+	// (the proxy appends the real one) – must still be limited
 	req2 := httptest.NewRequest(http.MethodGet, "/files", nil)
 	req2.RemoteAddr = "127.0.0.1:9999"
-	req2.Header.Set("X-Forwarded-For", "203.0.113.50")
+	req2.Header.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.50")
 	w2 := httptest.NewRecorder()
 	handler.ServeHTTP(w2, req2)
 	if w2.Code != http.StatusTooManyRequests {
@@ -255,7 +256,9 @@ func TestExtractIP(t *testing.T) {
 	}{
 		{"plain RemoteAddr", "192.168.1.1:1234", "", "", "192.168.1.1"},
 		{"X-Forwarded-For single", "127.0.0.1:80", "10.0.0.1", "", "10.0.0.1"},
-		{"X-Forwarded-For multiple", "127.0.0.1:80", "10.0.0.1, 10.0.0.2", "", "10.0.0.1"},
+		{"X-Forwarded-For multiple takes rightmost untrusted", "127.0.0.1:80", "10.0.0.1, 10.0.0.2", "", "10.0.0.2"},
+		{"X-Forwarded-For skips trusted proxies", "127.0.0.1:80", "10.0.0.1, 127.0.0.1", "", "10.0.0.1"},
+		{"X-Forwarded-For garbage falls back", "127.0.0.1:80", "not-an-ip", "", "127.0.0.1"},
 		{"X-Real-IP", "127.0.0.1:80", "", "172.16.0.1", "172.16.0.1"},
 		{"XFF takes priority over XRI", "127.0.0.1:80", "10.0.0.1", "172.16.0.1", "10.0.0.1"},
 	}
@@ -309,5 +312,58 @@ func TestClassifyRequest(t *testing.T) {
 				t.Errorf("classifyRequest() = %v, want %v", got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestRateLimiter_SharePasswordFailuresLimited(t *testing.T) {
+	cfg := DefaultRateLimiterConfig()
+	cfg.GeneralRate = 1000
+	cfg.AuthRate = 3
+	rl := NewRateLimiter(cfg)
+	defer rl.Close()
+
+	// Fake share endpoint: correct password is "right".
+	handler := rl.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Share-Password") != "right" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	try := func(pw string) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/shares/access/tok", nil)
+		req.RemoteAddr = "192.0.2.10:1234"
+		req.Header.Set("X-Share-Password", pw)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	// Successful requests (normal browsing with the right password) do not
+	// consume the auth budget.
+	for i := 0; i < 10; i++ {
+		if code := try("right"); code != http.StatusOK {
+			t.Fatalf("correct password request %d: expected 200, got %d", i, code)
+		}
+	}
+	// Three wrong guesses are answered normally...
+	for i := 0; i < 3; i++ {
+		if code := try("wrong"); code != http.StatusUnauthorized {
+			t.Fatalf("guess %d: expected 401, got %d", i, code)
+		}
+	}
+	// ...then further guesses are throttled.
+	if code := try("wrong"); code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after exhausting failed attempts, got %d", code)
+	}
+	// Other IPs are unaffected.
+	req := httptest.NewRequest(http.MethodGet, "/api/shares/access/tok", nil)
+	req.RemoteAddr = "192.0.2.11:1234"
+	req.Header.Set("X-Share-Password", "wrong")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("other IP: expected 401, got %d", w.Code)
 	}
 }

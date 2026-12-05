@@ -1,22 +1,31 @@
 import React, { useState } from "react";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { ActionIcon } from "@/components/icons/actions";
 import { CodeEditor } from "./CodeEditor";
-import { Code, FilePlus, Edit } from "lucide-react";
 
 interface CodeEditorDialogProps {
   currentPath?: string;
   initialFileName?: string;
   initialContent?: string;
   onSaveSuccess?: () => void;
+  /** A single element (e.g. a Button) used as the dialog trigger. */
   triggerButton?: React.ReactNode;
   mode?: "create" | "edit";
+  /**
+   * Optional controlled mode (e.g. opened from a menu item). When `open` is
+   * given and no `triggerButton` is passed, no trigger is rendered.
+   */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function CodeEditorDialog({
@@ -26,67 +35,61 @@ export function CodeEditorDialog({
   onSaveSuccess,
   triggerButton,
   mode = "create",
+  open: openProp,
+  onOpenChange,
 }: CodeEditorDialogProps) {
-  const [open, setOpen] = useState(false);
-  const [, setFileName] = useState(initialFileName);
-  const [, setContent] = useState(initialContent);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = openProp !== undefined;
+  const open = isControlled ? openProp : uncontrolledOpen;
 
-  const handleSave = (savedFileName: string, savedContent: string) => {
-    setFileName(savedFileName);
-    setContent(savedContent);
+  const setOpen = (next: boolean) => {
+    if (!isControlled) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
+
+  const handleSave = () => {
     setOpen(false);
-
-    if (onSaveSuccess) {
-      onSaveSuccess();
-    }
+    onSaveSuccess?.();
   };
 
-  const handleOpenChange = (newOpen: boolean) => {
-    setOpen(newOpen);
-    if (!newOpen) {
-      // Reset to initial values when closing
-      setFileName(initialFileName);
-      setContent(initialContent);
-    }
-  };
+  const label = mode === "create" ? "New file" : "Edit";
+  const Icon = mode === "create" ? ActionIcon.newFile : ActionIcon.edit;
 
-  const defaultTrigger = (
-    <Button
-      variant="outline"
-      size="sm"
-      className="gap-2 font-mono uppercase text-xs hover-lift transition-smooth"
-      title="New File"
-    >
-      {mode === "create" ? (
-        <>
-          <FilePlus className="w-4 h-4" />
-          <span className="hidden lg:inline">New File</span>
-        </>
-      ) : (
-        <>
-          <Edit className="w-4 h-4" />
-          <span className="hidden lg:inline">Edit</span>
-        </>
-      )}
-    </Button>
+  // AnimateIcon wraps the Radix trigger (not the other way round) so both Slots merge cleanly.
+  const trigger = triggerButton ? (
+    <DialogTrigger asChild>{triggerButton}</DialogTrigger>
+  ) : isControlled ? null : (
+    <AnimateIcon animateOnHover asChild>
+      <DialogTrigger asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          title={mode === "create" ? "New file" : "Edit file"}
+          aria-label={mode === "create" ? "New file" : "Edit file"}
+        >
+          <Icon size={16} />
+          <span className="hidden lg:inline">{label}</span>
+        </Button>
+      </DialogTrigger>
+    </AnimateIcon>
   );
 
+  const location =
+    currentPath === "." ? "/" : `/${currentPath.replace(/^\.?\/*/, "")}`;
+
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger asChild title="New File">
-        {triggerButton || defaultTrigger}
-      </DialogTrigger>
-      <DialogContent className="w-[calc(100%-2rem)] max-w-6xl max-h-[80vh] p-0 bg-card border-2 border-border overflow-hidden sm:max-h-[90vh]">
-        <DialogHeader className="px-4 py-3 border-b border-border sm:px-6 sm:py-4">
-          <DialogTitle className="font-mono font-bold text-foreground flex items-center gap-2">
-            <Code className="w-5 h-5" />
-            {mode === "create" ? "Create New File" : "Edit File"}
+    <Dialog open={open} onOpenChange={setOpen}>
+      {trigger}
+      <DialogContent className="flex h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:h-[88vh] sm:p-0">
+        <DialogHeader className="flex-row items-baseline gap-2 space-y-0 border-b px-4 py-3 pr-14 sm:px-5">
+          <DialogTitle className="font-sans text-base font-semibold tracking-normal">
+            {mode === "create" ? "New file" : "Edit file"}
           </DialogTitle>
+          <DialogDescription className="min-w-0 truncate font-mono text-xs">
+            in {location}
+          </DialogDescription>
         </DialogHeader>
-        <div
-          className="flex-1 overflow-hidden"
-          style={{ height: "min(70vh, calc(100dvh - 8rem))" }}
-        >
+        <div className="min-h-0 flex-1 overflow-hidden">
           <CodeEditor
             initialFileName={initialFileName}
             initialContent={initialContent}

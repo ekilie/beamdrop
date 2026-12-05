@@ -153,7 +153,7 @@ func (h *ObjectHandler) putObjectMultipart(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Parse multipart form (max 10GB)
+	// Parse multipart form (parts beyond MultipartFormMaxMemory spill to disk)
 	if err := r.ParseMultipartForm(config.MultipartFormMaxMemory); err != nil {
 		errors.InvalidRequest("Failed to parse multipart form").WithCause(err).WriteHTTPResponse(w)
 		return

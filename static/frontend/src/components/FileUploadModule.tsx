@@ -329,7 +329,7 @@ export const FileUploadModule = ({
         uploadFiles.some((f) => f.status === "pending") && (
           <Button
             onClick={uploadAllFiles}
-            variant="utilitarian"
+            variant="secondary"
             className="w-full transition-smooth"
           >
             <Upload className="w-4 h-4 mr-2" />

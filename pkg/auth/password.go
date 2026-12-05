@@ -85,6 +85,22 @@ func EncryptionKey() []byte {
 	return jwtSecret
 }
 
+// tokenIssuer is the "iss" claim of every session token we issue.
+const tokenIssuer = "beamdrop"
+
+// jwtKeyFunc returns the HMAC signing key. Callers must also restrict the
+// accepted algorithms with jwt.WithValidMethods so a token can never pick
+// its own verification method (alg confusion / "none").
+func jwtKeyFunc(token *jwt.Token) (any, error) {
+	if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		return nil, ErrInvalidToken
+	}
+	if len(jwtSecret) == 0 {
+		return nil, ErrInvalidToken
+	}
+	return jwtSecret, nil
+}
+
 // Claims represents JWT claims
 type Claims struct {
 	jwt.RegisteredClaims
@@ -136,6 +152,10 @@ func (ps *PasswordService) ValidatePassword(password string) bool {
 
 // GenerateToken creates a new JWT token with a unique JTI for revocation support
 func (ps *PasswordService) GenerateToken() (string, error) {
+	if len(jwtSecret) == 0 {
+		// Fail closed: never sign session tokens with an empty key.
+		return "", errors.New("jwt secret not initialised")
+	}
 	expirationTime := time.Now().Add(24 * time.Hour)
 
 	// Generate a unique JTI for revocation tracking
@@ -149,7 +169,7 @@ func (ps *PasswordService) GenerateToken() (string, error) {
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expirationTime),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			Issuer:    "beamdrop",
+			Issuer:    tokenIssuer,
 			ID:        jti,
 		},
 	}
@@ -170,9 +190,11 @@ func (ps *PasswordService) ValidateToken(tokenString string) bool {
 	}
 
 	claims := &Claims{}
-	token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
-		return jwtSecret, nil
-	})
+	token, err := jwt.ParseWithClaims(tokenString, claims, jwtKeyFunc,
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(tokenIssuer),
+		jwt.WithExpirationRequired(),
+	)
 
 	if err != nil {
 		return false
@@ -198,14 +220,15 @@ func (ps *PasswordService) ValidateToken(tokenString string) bool {
 // RevokeToken extracts the JTI from a token and adds it to the revocation list.
 func RevokeToken(tokenString string) {
 	claims := &Claims{}
-	_, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
-		return jwtSecret, nil
-	})
-	// Even if the token is expired, we still revoke by JTI
-	if err != nil && claims.ID == "" {
-		return
-	}
-	if claims.ID == "" {
+	// Only revoke tokens we actually signed. Claims validation (expiry) is
+	// skipped so an expired token can still be revoked by JTI, but the
+	// signature and algorithm are always verified: otherwise anyone could
+	// forge an unsigned token with a chosen JTI and fill the revocation list.
+	_, err := jwt.ParseWithClaims(tokenString, claims, jwtKeyFunc,
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithoutClaimsValidation(),
+	)
+	if err != nil || claims.ID == "" {
 		return
 	}
 

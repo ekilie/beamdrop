@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -140,13 +141,16 @@ func (h *colorHandler) Handle(ctx context.Context, r slog.Record) error {
 
 	// Request ID from context (if present)
 	if rid := reqctx.GetRequestID(ctx); rid != "" {
+		if len(rid) > 8 {
+			rid = rid[:8] // short form for readability
+		}
 		keyColor.Fprint(&buf, "[")
-		fmt.Fprint(&buf, rid[:8]) // short form for readability
+		fmt.Fprint(&buf, sanitizeLogText(rid))
 		keyColor.Fprint(&buf, "] ")
 	}
 
 	// Message
-	fmt.Fprint(&buf, r.Message)
+	fmt.Fprint(&buf, sanitizeLogText(r.Message))
 
 	// Pre-set attrs from WithAttrs
 	for _, a := range h.attrs {
@@ -169,9 +173,23 @@ func (h *colorHandler) Handle(ctx context.Context, r slog.Record) error {
 
 func (h *colorHandler) writeAttr(buf *strings.Builder, a slog.Attr) {
 	buf.WriteByte(' ')
-	keyColor.Fprint(buf, a.Key)
+	keyColor.Fprint(buf, sanitizeLogText(a.Key))
 	buf.WriteByte('=')
-	fmt.Fprint(buf, a.Value)
+	fmt.Fprint(buf, sanitizeLogText(a.Value.Resolve().String()))
+}
+
+// sanitizeLogText makes untrusted text (file names, paths, header values)
+// safe to print on a single terminal log line. Values containing control
+// characters — newlines that would forge extra log entries, or ESC/CSI
+// sequences that could rewrite the operator's terminal — are emitted as a
+// Go-quoted string instead.
+func sanitizeLogText(s string) string {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\u2028' || r == '\u2029' {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }
 
 func (h *colorHandler) WithAttrs(attrs []slog.Attr) slog.Handler {

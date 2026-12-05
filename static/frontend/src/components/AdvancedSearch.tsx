@@ -124,10 +124,9 @@ export function AdvancedSearch({
         <form onSubmit={handleSearch} className="space-y-3">
           <div className="flex gap-2">
             <div className="relative flex-1">
-              <ActionIcon.search
-                size={16}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
+              <span className="pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 text-muted-foreground">
+                <ActionIcon.search size={16} />
+              </span>
               <Input
                 aria-label="Search query"
                 value={query}

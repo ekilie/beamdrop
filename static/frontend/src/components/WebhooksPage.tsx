@@ -305,7 +305,7 @@ export function WebhooksPage() {
             <span className="font-mono text-xs text-muted-foreground">{webhooks.length}</span>
           ) : null
         }
-        primary={addButton}
+        primary={!isLoading && !loadError && webhooks.length === 0 ? undefined : addButton}
         overflow={
           <DropdownMenuItem onSelect={() => void fetchWebhooks()}>
             <ActionIcon.refresh size={16} />

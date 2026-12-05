@@ -312,10 +312,9 @@ export function LogsPage() {
 
         <div className="flex items-center gap-2">
           <div className="relative min-w-0 flex-1 md:w-64 md:flex-none">
-            <ActionIcon.search
-              size={16}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
+            <span className="pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2 text-muted-foreground">
+              <ActionIcon.search size={16} />
+            </span>
             <Input
               ref={searchRef}
               type="search"

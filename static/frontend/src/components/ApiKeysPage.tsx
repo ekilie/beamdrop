@@ -164,7 +164,7 @@ export function ApiKeysPage() {
             <span className="font-mono text-xs text-muted-foreground">{keys.length}</span>
           ) : null
         }
-        primary={createButton}
+        primary={!isLoading && !loadError && keys.length === 0 ? undefined : createButton}
         overflow={
           <>
             <DropdownMenuItem onSelect={() => void fetchKeys()}>

@@ -192,7 +192,7 @@ export function SharesManagementPage() {
             <span className="font-mono text-xs text-muted-foreground">{links.length}</span>
           ) : null
         }
-        primary={newLinkButton}
+        primary={!isLoading && !loadError && links.length === 0 ? undefined : newLinkButton}
         overflow={
           <DropdownMenuItem onSelect={() => void fetchLinks()}>
             <ActionIcon.refresh size={16} />

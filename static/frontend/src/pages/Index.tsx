@@ -631,10 +631,9 @@ const Index = () => {
             )}
           </p>
           <div className="relative w-full sm:w-64">
-            <ActionIcon.filter
-              size={14}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
+            <span className="pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2 text-muted-foreground">
+              <ActionIcon.filter size={14} />
+            </span>
             <Input
               ref={filterRef}
               value={searchTerm}

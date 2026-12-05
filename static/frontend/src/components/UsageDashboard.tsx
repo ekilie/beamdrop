@@ -200,6 +200,8 @@ interface ChartProps {
   domain: [number, number];
   format: (n: number) => string;
   emptyHint: string;
+  /** Smallest y-axis maximum, so near-zero data doesn't produce duplicate tick labels. */
+  minMax?: number;
 }
 
 const CHART_H = 200;
@@ -227,7 +229,7 @@ function useWidth<T extends HTMLElement>() {
   return [ref, width] as const;
 }
 
-function LineChart({ title, description, times, series, domain, format, emptyHint }: ChartProps) {
+function LineChart({ title, description, times, series, domain, format, emptyHint, minMax = 1 }: ChartProps) {
   const [wrapRef, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
 
@@ -237,7 +239,7 @@ function LineChart({ title, description, times, series, domain, format, emptyHin
   const [t0, t1] = domain;
 
   const maxVal = niceMax(
-    Math.max(0, ...series.flatMap((s) => s.values.filter((v): v is number => v !== null))),
+    Math.max(minMax, ...series.flatMap((s) => s.values.filter((v): v is number => v !== null))),
   );
   const x = (t: number) => PAD.left + ((t - t0) / (t1 - t0)) * plotW;
   const y = (v: number) => PAD.top + plotH - (v / maxVal) * plotH;
@@ -739,6 +741,7 @@ export function UsageDashboard() {
           times={view.times}
           domain={domain}
           format={formatBytes}
+          minMax={1000}
           emptyHint="Collecting data. The server reports once a minute."
           series={[
             { id: "down", label: "Downloaded", color: "hsl(var(--primary))", values: view.down },

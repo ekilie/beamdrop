@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -20,6 +19,7 @@ import (
 	"github.com/ekilie/beamdrop/pkg/db"
 	"github.com/ekilie/beamdrop/pkg/errors"
 	"github.com/ekilie/beamdrop/pkg/metrics"
+	"github.com/ekilie/beamdrop/pkg/middleware"
 	"github.com/ekilie/beamdrop/pkg/storage"
 )
 
@@ -42,19 +42,33 @@ func (h *FileHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Debug("Listing files from directory", "dir", h.sharedDir)
-	w.Header().Set("Content-Type", "application/json")
 
 	reqPath := r.URL.Query().Get("path")
+	if IsSensitiveRequestPath(reqPath) {
+		slog.Warn("Refusing access to sensitive system path", "path", reqPath)
+		errors.Forbidden("Operation on system files is not allowed").WriteHTTPResponse(w)
+		return
+	}
 	target, err := ResolvePath(h.sharedDir, reqPath)
 	if err != nil {
 		errors.InvalidPath("Invalid path").WriteHTTPResponse(w)
 		return
 	}
-
-	if IsFile(target) {
-		http.ServeFile(w, r, target)
+	if IsSensitivePath(h.sharedDir, target) {
+		slog.Warn("Refusing access to sensitive system path", "path", reqPath)
+		errors.Forbidden("Operation on system files is not allowed").WriteHTTPResponse(w)
 		return
 	}
+
+	if IsFile(target) {
+		// File previews: served inline with their real type, but sandboxed
+		// so uploaded HTML/SVG cannot execute script in the app origin.
+		serveUserFile(w, r, target, false)
+		return
+	}
+
+	// JSON only for directory listings.
+	w.Header().Set("Content-Type", "application/json")
 
 	files, err := os.ReadDir(target)
 	if err != nil {
@@ -138,6 +152,12 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	// Force a download: never let the browser render user content inline in
+	// the application origin.
+	middleware.SetUserContentHeaders(w, info.Name())
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", middleware.ContentDisposition("attachment", info.Name()))
+
 	slog.Info("Serving download", "file", filename)
 	n, _ := io.Copy(w, f)
 	recordDownloadMetrics(n)
@@ -214,9 +234,15 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 
 		filename := filepath.Base(header.Filename)
 		filePath, err := ResolvePath(uploadDir, filename)
-		if err != nil {
+		if err != nil || filepath.Dir(filePath) != filepath.Clean(uploadDir) {
 			file.Close()
 			errors.InvalidPath("Invalid file name").WriteHTTPResponse(w)
+			return
+		}
+		if IsSensitivePath(h.sharedDir, filePath) {
+			file.Close()
+			slog.Warn("Refusing upload over sensitive system path", "file", filename)
+			errors.Forbidden("Operation on system files is not allowed").WriteHTTPResponse(w)
 			return
 		}
 
@@ -304,7 +330,7 @@ func streamDirectoryAsZIP(w http.ResponseWriter, dirPath, requestedPath string) 
 	zipName += ".zip"
 
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
+	w.Header().Set("Content-Disposition", middleware.ContentDisposition("attachment", zipName))
 
 	cw := &countingWriter{writer: w}
 	zw := zip.NewWriter(cw)
@@ -319,6 +345,16 @@ func streamDirectoryAsZIP(w http.ResponseWriter, dirPath, requestedPath string) 
 			return err
 		}
 		if relPath == "." {
+			return nil
+		}
+
+		// Never export internal state (.beamdrop holds the JWT secret and
+		// the database) and never follow symlinks: a link inside the share
+		// could point anywhere on the host filesystem.
+		if IsSensitiveName(entry.Name()) || entry.Type()&fs.ModeSymlink != 0 || !(entry.IsDir() || entry.Type().IsRegular()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 
@@ -346,6 +382,11 @@ func streamDirectoryAsZIP(w http.ResponseWriter, dirPath, requestedPath string) 
 			return err
 		}
 
+		// O_NOFOLLOW-style guard: re-check the entry was not swapped for a
+		// symlink between the walk and the open.
+		if li, err := os.Lstat(current); err != nil || !li.Mode().IsRegular() {
+			return nil
+		}
 		file, err := os.Open(current)
 		if err != nil {
 			return err
@@ -379,4 +420,33 @@ func recordDownloadMetrics(n int64) {
 	db.IncrementDownloads()
 	db.AddBytesDownloaded(n)
 	metrics.DownloadsTotal.Inc()
+}
+
+// serveUserFile serves the regular file at absPath (already confined by
+// ResolvePath) with http.ServeContent, which handles Range/If-* headers.
+// If attachment is true the response forces a download as an opaque
+// octet-stream; otherwise it is served inline under the sandbox CSP.
+func serveUserFile(w http.ResponseWriter, r *http.Request, absPath string, attachment bool) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		errors.FileNotFound(filepath.Base(absPath)).WriteHTTPResponse(w)
+		return
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		errors.FileNotFound(filepath.Base(absPath)).WriteHTTPResponse(w)
+		return
+	}
+
+	name := info.Name()
+	middleware.SetUserContentHeaders(w, name)
+	if attachment {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", middleware.ContentDisposition("attachment", name))
+	} else {
+		w.Header().Set("Content-Disposition", middleware.ContentDisposition("inline", name))
+	}
+	http.ServeContent(w, r, name, info.ModTime(), f)
 }

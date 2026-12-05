@@ -41,23 +41,36 @@ func CORS(config CORSConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Check if origin is allowed
+			// Responses differ per Origin; keep shared caches from mixing them.
+			w.Header().Add("Vary", "Origin")
+
+			// Check if origin is allowed. An explicit match wins over "*".
 			allowed := false
+			explicit := false
+			wildcard := false
 			for _, allowedOrigin := range config.AllowedOrigins {
-				if allowedOrigin == "*" || allowedOrigin == origin {
-					allowed = true
+				if origin != "" && allowedOrigin == origin {
+					explicit = true
 					break
 				}
+				if allowedOrigin == "*" {
+					wildcard = true
+				}
 			}
+			allowed = explicit || wildcard
 
 			if allowed {
-				// Set CORS headers
-				if origin != "" {
+				if explicit {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
-				}
-
-				if config.AllowCredentials {
-					w.Header().Set("Access-Control-Allow-Credentials", "true")
+					if config.AllowCredentials {
+						w.Header().Set("Access-Control-Allow-Credentials", "true")
+					}
+				} else {
+					// "*" means "any origin, without credentials". Reflecting
+					// the caller's Origin together with Allow-Credentials would
+					// let every website make authenticated requests with the
+					// user's session cookie and read the responses.
+					w.Header().Set("Access-Control-Allow-Origin", "*")
 				}
 
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

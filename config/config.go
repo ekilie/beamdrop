@@ -82,6 +82,9 @@ type Flags struct {
 	DisableCSP         bool          // Skip setting Content-Security-Policy header
 	DisableCSRF        bool          // Skip CSRF token validation
 	DisableSystemStats bool          // Hide server disk/memory/CPU stats from the usage dashboard
+	// WebhookAllowPrivate permits webhook targets on loopback/private/link-local
+	// addresses (blocked by default to prevent SSRF).
+	WebhookAllowPrivate bool
 }
 
 func GetConfig() Config {

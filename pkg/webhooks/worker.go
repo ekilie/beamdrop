@@ -45,7 +45,7 @@ type Worker struct {
 // NewWorker creates a new webhook delivery worker.
 func NewWorker() *Worker {
 	return &Worker{
-		client: &http.Client{Timeout: RequestTimeout},
+		client: newDeliveryClient(RequestTimeout),
 		stopCh: make(chan struct{}),
 	}
 }

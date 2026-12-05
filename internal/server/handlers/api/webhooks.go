@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -121,9 +122,9 @@ func (h *WebhookHandler) create(w http.ResponseWriter, r *http.Request) {
 		req.Name = "webhook"
 	}
 
-	// Validate URL scheme
-	if !strings.HasPrefix(req.URL, "https://") && !strings.HasPrefix(req.URL, "http://") {
-		errors.New(errors.CodeInvalidRequest, errors.CategoryValidation, "URL must start with https:// or http://", http.StatusBadRequest).WriteHTTPResponse(w)
+	// Validate URL (scheme, host, and no internal/metadata targets: SSRF)
+	if err := webhooks.ValidateTargetURL(req.URL); err != nil {
+		errors.New(errors.CodeInvalidRequest, errors.CategoryValidation, webhookURLError(err), http.StatusBadRequest).WriteHTTPResponse(w)
 		return
 	}
 
@@ -183,8 +184,8 @@ func (h *WebhookHandler) update(w http.ResponseWriter, r *http.Request, id uint)
 		updates["name"] = *req.Name
 	}
 	if req.URL != nil {
-		if !strings.HasPrefix(*req.URL, "https://") && !strings.HasPrefix(*req.URL, "http://") {
-			errors.New(errors.CodeInvalidRequest, errors.CategoryValidation, "URL must start with https:// or http://", http.StatusBadRequest).WriteHTTPResponse(w)
+		if err := webhooks.ValidateTargetURL(*req.URL); err != nil {
+			errors.New(errors.CodeInvalidRequest, errors.CategoryValidation, webhookURLError(err), http.StatusBadRequest).WriteHTTPResponse(w)
 			return
 		}
 		updates["target_url"] = *req.URL
@@ -265,4 +266,12 @@ func (h *WebhookHandler) deliveries(w http.ResponseWriter, _ *http.Request, id u
 		"deliveries": deliveries,
 		"count":      len(deliveries),
 	})
+}
+
+// webhookURLError turns a target-URL validation error into a client message.
+func webhookURLError(err error) string {
+	if stderrors.Is(err, webhooks.ErrTargetNotAllowed) {
+		return "Webhook URL must not point to localhost, private, link-local or other internal addresses (start the server with -webhook-allow-private to allow this)"
+	}
+	return err.Error()
 }

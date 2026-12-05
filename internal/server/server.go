@@ -54,6 +54,9 @@ func New(sharedDir string, flags config.Flags) *Server {
 	}
 	rlConfig.TrustedProxies = middleware.ParseTrustedProxies(flags.TrustedProxies)
 
+	// Webhook targets on internal addresses are refused unless opted in (SSRF).
+	webhooks.SetAllowPrivateTargets(flags.WebhookAllowPrivate)
+
 	s := &Server{
 		sharedDir:       sharedDir,
 		flags:           flags,

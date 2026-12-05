@@ -107,3 +107,28 @@ Page padding `px-6 py-6` (desktop) / `px-4 py-4` (mobile). Section gap `gap-6`. 
 ## Accessibility
 
 Visible focus ring on everything (`ring-ring`), 44px touch targets on mobile, labels on every input, `aria-label` on icon-only buttons, contrast ≥4.5:1 for text.
+
+## UX patterns: progressive disclosure
+
+Show the least UI that does the job; reveal the rest when the user reaches for it.
+
+**One primary action per view.** A view has at most one `variant="default"` (copper) button. In the file browser it is a single "New" split button (Upload files · New folder · New file). Everything else is ghost/outline, or lives in a menu.
+
+**Toolbars.** Left: title/breadcrumb. Right: search (⌘K), view switch, primary action, then one `ActionIcon.more` overflow menu for secondary actions (refresh, select all, settings for the view). No rows of icon buttons.
+
+**Tables are the default for collections** (files in list mode, shares, API keys, webhooks, logs). Row anatomy:
+- Clicking a row opens it (folder → navigate; item → detail side panel).
+- Row actions are hidden until the row is hovered or focused (`opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 touch-visible`): at most 2 inline icon buttons for the most common actions (e.g. download, share) + an `ActionIcon.more` menu with everything else, destructive last and separated.
+- Checkbox column appears on hover; once anything is selected a contextual bulk bar slides in (count + actions + clear). No bulk bar otherwise.
+
+**Side panel (`Sheet`, right, `w-full sm:max-w-md`/`lg`) for inspecting** an existing item without losing the list: file details + preview, share link details (URL, QR, expiry, revoke), API key details, webhook details + recent deliveries. The panel header has the title, the item's 1–2 key actions and the close button; secondary actions go in its own `more` menu.
+
+**Modal (`Dialog`) only for focused create/confirm flows:** create share link, create API key (show secret once), new folder, rename, move, upload queue. **`AlertDialog`** for every destructive confirmation.
+
+**Universal icons.** Use `ActionIcon` / `PlaceIcon` from `src/components/icons/actions.tsx` — never pick an icon ad hoc for an action that already has one. Same verb → same icon → same label, everywhere (menus, row actions, panels, toasts).
+
+**Labels.** Menu items: icon + sentence-case verb ("Download", "Copy link", "Move to…", "Delete"). Icon-only buttons always have `aria-label` and a tooltip.
+
+**Keyboard.** ⌘K / Ctrl+K search, `/` focuses filter, Enter opens the focused row, Delete/Backspace on a focused row asks to delete, Esc closes panels/menus, `?` optional shortcut sheet.
+
+**Empty / loading / error.** Skeleton rows while loading (no spinners for lists), `.dot-grid` empty state with one sentence and the view's primary action, inline error with retry.

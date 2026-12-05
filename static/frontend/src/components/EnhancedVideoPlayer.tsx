@@ -1,309 +1,145 @@
 import { useState, useRef, useEffect } from "react";
+import { Maximize, Minimize } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Slider } from "@/components/ui/slider";
+import { cn } from "@/lib/utils";
 import {
-  Play,
-  Pause,
-  Volume2,
-  VolumeX,
-  Maximize,
-  Settings,
-  SkipBack,
-  SkipForward,
-} from "lucide-react";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  MediaScrubber,
+  MuteButton,
+  PlayButton,
+  SkipButton,
+  SpeedMenu,
+  formatTimecode,
+  useMediaControls,
+} from "./EnhancedAudioPlayer";
 
 interface EnhancedVideoPlayerProps {
   src: string;
   onLoadedData: () => void;
   onError: () => void;
+  /** Optional: used for the accessible name of the player. */
+  fileName?: string;
+  /** Optional: let the video grow taller (e.g. in an expanded preview panel). */
+  tall?: boolean;
 }
 
 export function EnhancedVideoPlayer({
   src,
   onLoadedData,
   onError,
+  fileName,
+  tall = false,
 }: EnhancedVideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(100);
-  const [isMuted, setIsMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
-  const [, setIsFullscreen] = useState(false);
-  const [showControls, setShowControls] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
-  const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    const handleTimeUpdate = () => setCurrentTime(video.currentTime);
-    const handleLoadedMetadata = () => {
-      setDuration(video.duration);
-      onLoadedData();
-    };
-    const handleEnded = () => setIsPlaying(false);
-
-    video.addEventListener("timeupdate", handleTimeUpdate);
-    video.addEventListener("loadedmetadata", handleLoadedMetadata);
-    video.addEventListener("ended", handleEnded);
-
-    return () => {
-      video.removeEventListener("timeupdate", handleTimeUpdate);
-      video.removeEventListener("loadedmetadata", handleLoadedMetadata);
-      video.removeEventListener("ended", handleEnded);
-    };
-  }, [onLoadedData]);
-
-  const togglePlay = () => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (isPlaying) {
-      video.pause();
-    } else {
-      video.play();
-    }
-    setIsPlaying(!isPlaying);
-  };
-
-  const handleProgressChange = (value: number[]) => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.currentTime = value[0];
-    setCurrentTime(value[0]);
-  };
-
-  const handleVolumeChange = (value: number[]) => {
-    const video = videoRef.current;
-    if (!video) return;
-    const newVolume = value[0];
-    video.volume = newVolume / 100;
-    setVolume(newVolume);
-    setIsMuted(newVolume === 0);
-  };
-
-  const toggleMute = () => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (isMuted) {
-      video.volume = volume / 100;
-      setIsMuted(false);
-    } else {
-      video.volume = 0;
-      setIsMuted(true);
-    }
-  };
-
-  const skip = (seconds: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.currentTime = Math.max(0, Math.min(duration, currentTime + seconds));
-  };
-
-  const changePlaybackRate = (rate: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.playbackRate = rate;
-    setPlaybackRate(rate);
-  };
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const toggleFullscreen = () => {
     const container = containerRef.current;
     if (!container) return;
-
-    if (!document.fullscreenElement) {
-      container.requestFullscreen();
-      setIsFullscreen(true);
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
     } else {
-      document.exitFullscreen();
-      setIsFullscreen(false);
+      container.requestFullscreen?.().catch(() => {});
     }
   };
 
-  const formatTime = (time: number) => {
-    const hours = Math.floor(time / 3600);
-    const minutes = Math.floor((time % 3600) / 60);
-    const seconds = Math.floor(time % 60);
-
-    if (hours > 0) {
-      return `${hours}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+  const c = useMediaControls(videoRef, (e) => {
+    if (e.key === "f" || e.key === "F") {
+      toggleFullscreen();
+      return true;
     }
-    return `${minutes}:${seconds.toString().padStart(2, "0")}`;
-  };
+    return false;
+  });
+  const muted = c.isMuted || c.volume === 0;
 
-  const handleMouseMove = () => {
-    setShowControls(true);
-    if (controlsTimeoutRef.current) {
-      clearTimeout(controlsTimeoutRef.current);
-    }
-    controlsTimeoutRef.current = setTimeout(() => {
-      if (isPlaying) {
-        setShowControls(false);
-      }
-    }, 3000);
-  };
+  useEffect(() => {
+    const handle = () =>
+      setIsFullscreen(document.fullscreenElement === containerRef.current);
+    document.addEventListener("fullscreenchange", handle);
+    return () => document.removeEventListener("fullscreenchange", handle);
+  }, []);
+
+  const showHours = c.duration >= 3600;
 
   return (
     <div
       ref={containerRef}
-      className="relative w-full bg-black rounded-lg overflow-hidden group animate-fade-in"
-      onMouseMove={handleMouseMove}
-      onMouseLeave={() => isPlaying && setShowControls(false)}
+      tabIndex={0}
+      onKeyDown={c.onKeyDown}
+      role="group"
+      aria-label={`Video player${fileName ? `: ${fileName}` : ""}. Space to play or pause, arrow keys to seek, F for fullscreen.`}
+      className={cn(
+        "flex flex-col overflow-hidden rounded-lg border bg-card shadow-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        isFullscreen && "h-full rounded-none border-0",
+      )}
     >
-      <video
-        ref={videoRef}
-        src={src}
-        className="w-full max-h-[70vh] object-contain"
-        onError={onError}
-        onClick={togglePlay}
-      />
-
-      {/* Controls Overlay */}
-      <div
-        className={`absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-4 transition-all duration-300 ${
-          showControls
-            ? "opacity-100 translate-y-0"
-            : "opacity-0 translate-y-full"
-        }`}
-      >
-        {/* Progress Bar */}
-        <div className="mb-4">
-          <Slider
-            value={[currentTime]}
-            max={duration || 100}
-            step={0.1}
-            onValueChange={handleProgressChange}
-            className="cursor-pointer"
+      <div className="relative grid min-h-0 flex-1 place-items-center bg-sunken">
+        <video
+          ref={videoRef}
+          src={src}
+          preload="metadata"
+          playsInline
+          className={cn(
+            "block w-full object-contain",
+            isFullscreen ? "h-full max-h-none" : tall ? "max-h-[72vh]" : "max-h-[50vh]",
+          )}
+          onLoadedMetadata={onLoadedData}
+          onError={onError}
+          onClick={c.togglePlay}
+          onDoubleClick={toggleFullscreen}
+          {...c.mediaProps}
+        />
+        {!c.isPlaying && (
+          <PlayButton
+            playing={false}
+            onClick={c.togglePlay}
+            className="absolute size-14 shadow-float [&_svg]:size-6"
           />
-          <div className="flex justify-between text-xs text-white/80 mt-1 font-mono">
-            <span>{formatTime(currentTime)}</span>
-            <span>{formatTime(duration)}</span>
-          </div>
-        </div>
+        )}
+      </div>
 
-        {/* Controls */}
-        <div className="flex items-center justify-between flex-wrap gap-y-2">
-          <div className="flex items-center gap-1 sm:gap-2">
+      {/* Control bar */}
+      <div className="border-t bg-card px-3 pb-2 pt-1.5">
+        <MediaScrubber
+          value={c.currentTime}
+          max={c.duration}
+          onChange={c.seekTo}
+          label="Seek"
+          valueText={`${formatTimecode(c.currentTime)} of ${formatTimecode(c.duration)}`}
+        />
+        <div className="mt-1 flex items-center gap-1">
+          <PlayButton
+            playing={c.isPlaying}
+            onClick={c.togglePlay}
+            variant="ghost"
+            className="size-8 rounded-md text-foreground [&_svg]:size-3.5"
+          />
+          <SkipButton seconds={-10} onClick={() => c.skip(-10)} />
+          <SkipButton seconds={10} onClick={() => c.skip(10)} />
+          <MuteButton muted={muted} onClick={c.toggleMute} />
+          <span className="ml-1 font-mono text-2xs tabular-nums text-muted-foreground">
+            {formatTimecode(c.currentTime, showHours)}
+            <span className="text-border-strong"> / </span>
+            {formatTimecode(c.duration)}
+          </span>
+          <div className="ml-auto flex items-center gap-1">
+            <SpeedMenu rate={c.rate} onChange={c.changeRate} />
             <Button
               variant="ghost"
-              size="icon"
-              onClick={togglePlay}
-              className="h-10 w-10 text-white hover:bg-white/20"
-            >
-              {isPlaying ? (
-                <Pause className="h-5 w-5" />
-              ) : (
-                <Play className="h-5 w-5 ml-0.5" />
-              )}
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => skip(-10)}
-              className="h-8 w-8 text-white hover:bg-white/20"
-            >
-              <SkipBack className="h-4 w-4" />
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => skip(10)}
-              className="h-8 w-8 text-white hover:bg-white/20"
-            >
-              <SkipForward className="h-4 w-4" />
-            </Button>
-
-            {/* Volume Control */}
-            <div className="flex items-center gap-2 ml-2">
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={toggleMute}
-                className="h-8 w-8 text-white hover:bg-white/20"
-              >
-                {isMuted || volume === 0 ? (
-                  <VolumeX className="h-4 w-4" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </Button>
-              <div className="w-20 hidden sm:block">
-                <Slider
-                  value={[isMuted ? 0 : volume]}
-                  max={100}
-                  step={1}
-                  onValueChange={handleVolumeChange}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1 sm:gap-2">
-            {/* Playback Speed */}
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 text-white hover:bg-white/20 font-mono text-xs"
-                >
-                  <Settings className="h-4 w-4 mr-1" />
-                  {playbackRate}x
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-40 p-2 bg-card border-border">
-                <div className="space-y-1">
-                  {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
-                    <Button
-                      key={rate}
-                      variant={playbackRate === rate ? "secondary" : "ghost"}
-                      size="sm"
-                      className="w-full justify-start font-mono text-xs"
-                      onClick={() => changePlaybackRate(rate)}
-                    >
-                      {rate}x
-                    </Button>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
-
-            <Button
-              variant="ghost"
-              size="icon"
+              size="icon-sm"
               onClick={toggleFullscreen}
-              className="h-8 w-8 text-white hover:bg-white/20"
+              aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+              title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
             >
-              <Maximize className="h-4 w-4" />
+              {isFullscreen ? (
+                <Minimize strokeWidth={1.75} />
+              ) : (
+                <Maximize strokeWidth={1.75} />
+              )}
             </Button>
           </div>
         </div>
       </div>
-
-      {/* Play/Pause Overlay */}
-      {!isPlaying && (
-        <div className="absolute inset-0 flex items-center justify-center">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={togglePlay}
-            className="h-20 w-20 rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-sm text-white animate-scale-in"
-          >
-            <Play className="h-10 w-10 ml-1" />
-          </Button>
-        </div>
-      )}
     </div>
   );
 }

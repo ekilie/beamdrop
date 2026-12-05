@@ -1,72 +1,59 @@
-import { useState } from "react";
-import { Upload } from "lucide-react";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import { FileUploadModule } from "@/components/FileUploadModule";
 import { toast } from "@/hooks/use-toast";
+import { displayPath } from "@/lib/filePath";
 
 interface FileUploadDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   currentPath?: string;
   onUploadComplete?: () => void;
+  /** Files dropped on the page; enqueued and uploaded straight away. */
+  droppedFiles?: File[];
 }
 
+/**
+ * Upload queue modal. Opened from the "New" split button, the empty state,
+ * or by dropping files anywhere on the file browser.
+ */
 export function FileUploadDialog({
+  open,
+  onOpenChange,
   currentPath = ".",
   onUploadComplete,
+  droppedFiles,
 }: FileUploadDialogProps) {
-  const [open, setOpen] = useState(false);
-
-  const handleUploadSuccess = () => {
+  const handleUploadSuccess = (count: number) => {
     toast({
-      title: "Success",
-      description: "File uploaded successfully",
+      title: count === 1 ? "File uploaded" : `${count} files uploaded`,
+      description: `Saved to ${displayPath(currentPath)}`,
     });
-    if (onUploadComplete) {
-      onUploadComplete();
-    }
+    onUploadComplete?.();
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button
-          variant="default"
-          className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wide w-full sm:w-auto"
-          data-upload-trigger
-        >
-          <Upload className="h-4 w-4" />
-          Upload Files
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-[600px] max-h-[80vh] mx-auto overflow-y-auto bg-card border-2 border-border">
+    // Closing mid-upload is fine: requests keep running and the success
+    // toast + refresh still fire when they finish.
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="text-xl font-bold font-mono uppercase tracking-wide text-foreground flex items-center gap-2">
-            <Upload className="h-4 w-4" />
-            Upload Files
-          </DialogTitle>
-          <DialogDescription className="text-muted-foreground font-mono text-sm">
-            UPLOAD FILES TO THE SERVER
-            {currentPath !== "." && (
-              <span className="block mt-1">
-                Current directory: {currentPath}
-              </span>
-            )}
+          <DialogTitle>Upload files</DialogTitle>
+          <DialogDescription>
+            Files go to <span className="font-mono text-foreground">{displayPath(currentPath)}</span>.
           </DialogDescription>
         </DialogHeader>
-
-        <div className="space-y-6">
-          <FileUploadModule
-            onUploadSuccess={handleUploadSuccess}
-            currentPath={currentPath}
-          />
-        </div>
+        <FileUploadModule
+          onUploadSuccess={handleUploadSuccess}
+          currentPath={currentPath}
+          initialFiles={droppedFiles}
+          autoStart
+        />
       </DialogContent>
     </Dialog>
   );

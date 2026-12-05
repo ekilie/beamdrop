@@ -1,504 +1,196 @@
 import React, { useState } from "react";
-import { motion } from "framer-motion";
+import { Folder } from "lucide-react";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ActionIcon } from "@/components/icons/actions";
 import {
-  Download,
-  Trash2,
-  Star,
-  Eye,
-  Folder,
-  MoreVertical,
-  Edit,
-  Copy,
-  Move,
-  Share2,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { getFileIcon } from "@/lib/utils";
-import { cn } from "@/lib/utils";
-import { RenameDialog } from "./RenameDialog";
-
-/** Returns [iconColorClass, bgGradientClass] based on file extension category */
-function getFileIconStyle(filename: string): [string, string] {
-  const ext = filename.split(".").pop()?.toLowerCase() || "";
-  // Images
-  if (["jpg", "jpeg", "png", "gif", "webp", "svg", "bmp", "ico"].includes(ext))
-    return ["text-pink-500", "from-pink-500/10 to-pink-500/5"];
-  // Videos
-  if (["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm"].includes(ext))
-    return ["text-purple-500", "from-purple-500/10 to-purple-500/5"];
-  // Audio
-  if (["mp3", "wav", "ogg", "flac", "aac"].includes(ext))
-    return ["text-amber-500", "from-amber-500/10 to-amber-500/5"];
-  // Documents
-  if (["pdf"].includes(ext))
-    return ["text-red-500", "from-red-500/10 to-red-500/5"];
-  if (["doc", "docx"].includes(ext))
-    return ["text-blue-500", "from-blue-500/10 to-blue-500/5"];
-  if (["xls", "xlsx", "csv"].includes(ext))
-    return ["text-green-500", "from-green-500/10 to-green-500/5"];
-  if (["txt", "md"].includes(ext))
-    return ["text-slate-500", "from-slate-500/10 to-slate-500/5"];
-  // Archives
-  if (["zip", "rar", "tar", "gz", "7z", "bz2", "xz"].includes(ext))
-    return ["text-yellow-600", "from-yellow-600/10 to-yellow-600/5"];
-  // Code
-  if (["js", "jsx"].includes(ext))
-    return ["text-yellow-500", "from-yellow-500/10 to-yellow-500/5"];
-  if (["ts", "tsx"].includes(ext))
-    return ["text-blue-500", "from-blue-500/10 to-blue-500/5"];
-  if (["py"].includes(ext))
-    return ["text-sky-500", "from-sky-500/10 to-sky-500/5"];
-  if (["go"].includes(ext))
-    return ["text-cyan-500", "from-cyan-500/10 to-cyan-500/5"];
-  if (["rs"].includes(ext))
-    return ["text-orange-500", "from-orange-500/10 to-orange-500/5"];
-  if (["html"].includes(ext))
-    return ["text-orange-500", "from-orange-500/10 to-orange-500/5"];
-  if (["css", "scss", "sass"].includes(ext))
-    return ["text-blue-400", "from-blue-400/10 to-blue-400/5"];
-  if (["json", "xml", "yml", "yaml"].includes(ext))
-    return ["text-emerald-500", "from-emerald-500/10 to-emerald-500/5"];
-  if (["java", "kt", "kts"].includes(ext))
-    return ["text-orange-600", "from-orange-600/10 to-orange-600/5"];
-  if (["swift"].includes(ext))
-    return ["text-orange-500", "from-orange-500/10 to-orange-500/5"];
-  if (["c", "cpp", "cc", "cxx", "hpp", "h"].includes(ext))
-    return ["text-blue-600", "from-blue-600/10 to-blue-600/5"];
-  if (["php", "rb", "vue", "svelte"].includes(ext))
-    return ["text-indigo-500", "from-indigo-500/10 to-indigo-500/5"];
-  if (["sql", "db", "sqlite"].includes(ext))
-    return ["text-sky-600", "from-sky-600/10 to-sky-600/5"];
-  if (["dockerfile"].includes(ext))
-    return ["text-blue-500", "from-blue-500/10 to-blue-500/5"];
-  // Default
-  return ["text-muted-foreground", "from-muted/50 to-muted/30"];
-}
-import { MoveDialog } from "./MoveDialog";
-import { ShareLinkDialog } from "./ShareLinkDialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { toast } from "@/hooks/use-toast";
-
-interface FileItem {
-  name: string;
-  size: string;
-  modTime: string;
-  isDir: boolean;
-  path?: string;
-  isStarred?: boolean;
-}
+  FileActionsMenu,
+  InlineAction,
+  REVEAL_ON_HOVER,
+  type FileActions,
+  type FileItem,
+} from "@/components/FileActionsMenu";
+import { cn, getFileIcon, getFileTone, isImageFile, FOLDER_TONE } from "@/lib/utils";
+import { joinPath } from "@/lib/filePath";
 
 interface FileGridViewProps {
+  /** Already filtered and sorted (folders first) by the page. */
   files: FileItem[];
-  onNavigate: (path: string) => void;
-  onPreview: (fileName: string) => void;
-  onDownload: (fileName: string, event: React.MouseEvent) => void;
-  onDelete: (fileName: string, event: React.MouseEvent) => void;
-  onStar: (fileName: string, event: React.MouseEvent) => void;
-  starredFiles: Set<string>;
+  isLoading?: boolean;
   currentPath: string;
-  onRefresh: () => void;
-  selectedFiles?: Set<string>;
-  onToggleSelect?: (fileName: string) => void;
+  starredFiles: Set<string>;
+  actions: FileActions;
+  selectedFiles: Set<string>;
+  onToggleSelect: (fileName: string, range?: boolean) => void;
+}
+
+const GRID_CLASS = "grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6";
+
+function Thumbnail({ file, currentPath }: { file: FileItem; currentPath: string }) {
+  const [failed, setFailed] = useState(false);
+  const tone = file.isDir ? FOLDER_TONE : getFileTone(file.name);
+
+  if (!file.isDir && isImageFile(file.name) && !failed) {
+    return (
+      <img
+        src={`/preview?file=${encodeURIComponent(file.path || joinPath(currentPath, file.name))}`}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="size-full object-cover"
+      />
+    );
+  }
+
+  return (
+    <div className="grid size-full place-items-center bg-sunken/60">
+      <span className={cn("grid size-12 place-items-center rounded-lg", tone.tile)}>
+        {file.isDir ? (
+          <Folder className="size-6" strokeWidth={1.75} aria-hidden />
+        ) : (
+          getFileIcon(file.name, "size-6 text-current")
+        )}
+      </span>
+    </div>
+  );
 }
 
 export const FileGridView: React.FC<FileGridViewProps> = ({
   files,
-  onNavigate,
-  onPreview,
-  onDownload,
-  onDelete,
-  onStar,
-  starredFiles,
+  isLoading,
   currentPath,
-  onRefresh,
+  starredFiles,
+  actions,
   selectedFiles,
   onToggleSelect,
 }) => {
-  const [renameDialog, setRenameDialog] = useState<{
-    open: boolean;
-    fileName: string;
-  }>({
-    open: false,
-    fileName: "",
-  });
-  const [moveDialog, setMoveDialog] = useState<{
-    open: boolean;
-    fileName: string;
-    mode: "move" | "copy";
-  }>({
-    open: false,
-    fileName: "",
-    mode: "move",
-  });
-  const [shareDialog, setShareDialog] = useState<{
-    open: boolean;
-    fileName: string;
-    isDir: boolean;
-  }>({
-    open: false,
-    fileName: "",
-    isDir: false,
-  });
-  const [deleteConfirm, setDeleteConfirm] = useState<{
-    open: boolean;
-    fileName: string;
-  }>({
-    open: false,
-    fileName: "",
-  });
+  const selecting = selectedFiles.size > 0;
 
-  const handleFileClick = (file: FileItem) => {
-    if (file.isDir) {
-      const newPath =
-        currentPath === "." ? file.name : `${currentPath}/${file.name}`;
-      onNavigate(newPath);
-    } else {
-      onPreview(file.name);
+  if (isLoading) {
+    return (
+      <div className={GRID_CLASS}>
+        {Array.from({ length: 12 }, (_, i) => (
+          <div key={i} className="overflow-hidden rounded-lg border border-border bg-card">
+            <Skeleton className="aspect-[4/3] w-full rounded-none" />
+            <div className="space-y-1.5 p-2.5">
+              <Skeleton className="h-3.5 w-3/4" />
+              <Skeleton className="h-3 w-1/3" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  const onTileKeyDown = (file: FileItem) => (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      actions.open(file);
+    } else if (e.key === " ") {
+      e.preventDefault();
+      onToggleSelect(file.name, e.shiftKey);
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      actions.requestDelete(file);
     }
-  };
-
-  const downloadFolderAsZip = (folderName: string, event: React.MouseEvent) => {
-    event.stopPropagation();
-    try {
-      const folderPath =
-        currentPath === "." ? folderName : `${currentPath}/${folderName}`;
-      const link = document.createElement("a");
-      link.href = `/download?file=${encodeURIComponent(folderPath)}`;
-      link.download = `${folderName}.zip`;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      toast({
-        title: "Download Started",
-        description: `${folderName}.zip download initiated.`,
-      });
-    } catch {
-      toast({
-        title: "Error",
-        description: "Failed to download folder as ZIP",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const getFilePreviewBg = (fileName: string) => {
-    const ext = fileName.split(".").pop()?.toLowerCase();
-    const imageExts = ["jpg", "jpeg", "png", "gif", "webp", "svg"];
-
-    if (imageExts.includes(ext || "")) {
-      const filePath =
-        currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-      return `/preview?file=${encodeURIComponent(filePath)}`;
-    }
-    return null;
   };
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 animate-fade-in">
-      {files.map((file, index) => {
-        const previewUrl = getFilePreviewBg(file.name);
-        // Use isStarred from backend response, fallback to Set lookup for backwards compatibility
-        const filePath =
-          file.path ||
-          (currentPath === "." ? file.name : `${currentPath}/${file.name}`);
+    <ul className={GRID_CLASS} aria-label="Files">
+      {files.map((file) => {
+        const filePath = file.path || joinPath(currentPath, file.name);
         const isStarred = file.isStarred ?? starredFiles.has(filePath);
+        const isSelected = selectedFiles.has(file.name);
 
         return (
-          <motion.div
-            key={`${file.name}-${file.modTime}`}
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ delay: index * 0.05, duration: 0.2 }}
-            className={cn(
-              "group relative bg-card border border-border rounded-lg overflow-hidden hover:border-primary/50 hover:shadow-lg transition-all cursor-pointer hover-lift",
-              isStarred && "ring-2 ring-primary/20",
-              selectedFiles?.has(file.name) &&
-                "ring-2 ring-primary border-primary",
-            )}
-            onClick={() => handleFileClick(file)}
-          >
-            {/* Selection checkbox */}
-            {onToggleSelect && (
-              <div
-                className="absolute top-2 right-2 z-10"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedFiles?.has(file.name) ?? false}
-                  onChange={() => onToggleSelect(file.name)}
-                  className="w-4 h-4 rounded border-border accent-primary cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity data-[checked]:opacity-100"
-                  style={{
-                    opacity: selectedFiles?.has(file.name) ? 1 : undefined,
-                  }}
-                  aria-label={`Select ${file.name}`}
-                />
-              </div>
-            )}
-            {/* Preview Area */}
-            <div className="aspect-square bg-muted/30 flex items-center justify-center relative overflow-hidden">
-              {file.isDir ? (
-                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-primary/10 to-accent/10">
-                  <Folder className="w-12 h-12 text-primary" />
-                </div>
-              ) : previewUrl ? (
-                <img
-                  src={previewUrl}
-                  alt={file.name}
-                  className="w-full h-full object-cover"
-                  loading="lazy"
-                />
-              ) : (
-                (() => {
-                  const [iconColor, bgGradient] = getFileIconStyle(file.name);
-                  return (
-                    <div
-                      className={`w-full h-full flex items-center justify-center bg-gradient-to-br ${bgGradient}`}
-                    >
-                      {getFileIcon(file.name, `w-12 h-12 ${iconColor}`)}
-                    </div>
-                  );
-                })()
+          <li key={file.name}>
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label={`${file.isDir ? "Open folder" : "Preview"} ${file.name}`}
+              aria-pressed={isSelected}
+              onClick={(e) => {
+                if (selecting && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+                  onToggleSelect(file.name, e.shiftKey);
+                  return;
+                }
+                actions.open(file);
+              }}
+              onKeyDown={onTileKeyDown(file)}
+              className={cn(
+                "group relative cursor-pointer overflow-hidden rounded-lg border border-border bg-card text-left transition-[border-color,box-shadow] duration-150 ease-smooth",
+                "hover:border-border-strong hover:shadow-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                isSelected && "border-primary ring-1 ring-primary",
               )}
+            >
+              <div className="relative aspect-[4/3] overflow-hidden border-b border-border">
+                <Thumbnail file={file} currentPath={currentPath} />
 
-              {/* Star Badge */}
-              {isStarred && (
-                <div className="absolute top-2 left-2">
-                  <Star className="w-4 h-4 text-primary fill-primary" />
-                </div>
-              )}
-
-              {/* Quick Actions Overlay - visible on hover (desktop) and always on mobile */}
-              {!file.isDir && (
-                <div className="absolute inset-0 bg-background/80 flex items-center justify-center gap-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
-                  <Button
-                    size="icon"
-                    variant="secondary"
+                {/* Selection, top-left; hidden until hover unless selecting */}
+                <label
+                  className={cn(
+                    "absolute left-2 top-2 grid size-6 place-items-center rounded-sm bg-card/90 shadow-subtle",
+                    !(selecting || isSelected) && REVEAL_ON_HOVER,
+                  )}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => undefined}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onPreview(file.name);
+                      onToggleSelect(file.name, e.shiftKey);
                     }}
-                    className="h-8 w-8"
-                  >
-                    <Eye className="w-4 h-4" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="secondary"
-                    onClick={(e) => onDownload(file.name, e)}
-                    className="h-8 w-8"
-                  >
-                    <Download className="w-4 h-4" />
-                  </Button>
-                </div>
-              )}
-            </div>
+                    onKeyDown={(e) => e.stopPropagation()}
+                    aria-label={`Select ${file.name}`}
+                    className="size-4 cursor-pointer accent-primary"
+                  />
+                </label>
 
-            {/* File Info */}
-            <div className="p-3 space-y-1">
-              <div className="flex items-start justify-between gap-2">
-                <p
-                  className="text-sm font-mono font-medium truncate flex-1"
-                  title={file.name}
+                {isStarred && (
+                  <span className="absolute right-2 top-2 grid size-6 place-items-center rounded-sm bg-card/90 shadow-subtle">
+                    <ActionIcon.star size={14} className="fill-current text-primary" aria-label="Starred" />
+                  </span>
+                )}
+
+                {/* Quick actions, bottom-right on hover */}
+                <div
+                  className={cn(
+                    "absolute bottom-2 right-2 hidden items-center gap-0.5 rounded-md border border-border bg-card/95 p-0.5 shadow-medium sm:flex",
+                    REVEAL_ON_HOVER,
+                  )}
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  {file.name}
-                </p>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    asChild
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
-                    >
-                      <MoreVertical className="w-4 h-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (file.isDir) {
-                          handleFileClick(file);
-                        } else {
-                          onPreview(file.name);
-                        }
-                      }}
-                    >
-                      <Eye className="w-4 h-4 mr-2" />
-                      {file.isDir ? "Open" : "Preview"}
-                    </DropdownMenuItem>
-                    {!file.isDir && (
-                      <DropdownMenuItem
-                        onClick={(e) => onDownload(file.name, e)}
-                      >
-                        <Download className="w-4 h-4 mr-2" />
-                        Download
-                      </DropdownMenuItem>
-                    )}
-                    {file.isDir && (
-                      <DropdownMenuItem
-                        onClick={(e) => downloadFolderAsZip(file.name, e)}
-                      >
-                        <Download className="w-4 h-4 mr-2" />
-                        Download as ZIP
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem onClick={(e) => onStar(file.name, e)}>
-                      <Star
-                        className={cn(
-                          "w-4 h-4 mr-2",
-                          isStarred && "fill-primary",
-                        )}
-                      />
-                      {isStarred ? "Unstar" : "Star"}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShareDialog({
-                          open: true,
-                          fileName: file.name,
-                          isDir: file.isDir,
-                        });
-                      }}
-                    >
-                      <Share2 className="w-4 h-4 mr-2" />
-                      Share Link
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setRenameDialog({ open: true, fileName: file.name });
-                      }}
-                    >
-                      <Edit className="w-4 h-4 mr-2" />
-                      Rename
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMoveDialog({
-                          open: true,
-                          fileName: file.name,
-                          mode: "move",
-                        });
-                      }}
-                    >
-                      <Move className="w-4 h-4 mr-2" />
-                      Move
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMoveDialog({
-                          open: true,
-                          fileName: file.name,
-                          mode: "copy",
-                        });
-                      }}
-                    >
-                      <Copy className="w-4 h-4 mr-2" />
-                      Copy
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDeleteConfirm({ open: true, fileName: file.name });
-                      }}
-                      className="text-destructive focus:text-destructive"
-                    >
-                      <Trash2 className="w-4 h-4 mr-2" />
-                      Delete
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  <InlineAction
+                    label={file.isDir ? `Download ${file.name} as zip` : `Download ${file.name}`}
+                    icon={ActionIcon.download}
+                    onClick={() => actions.download(file)}
+                  />
+                  <InlineAction label={`Share ${file.name}`} icon={ActionIcon.share} onClick={() => actions.share(file)} />
+                </div>
               </div>
-              <div className="flex items-center justify-between text-xs text-muted-foreground font-mono">
-                <span>{file.size}</span>
+
+              <div className="flex items-center gap-1 py-1.5 pl-2.5 pr-1">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-foreground" title={file.name}>
+                    {file.name}
+                  </p>
+                  <p className="font-mono text-2xs tabular-nums text-muted-foreground">
+                    {file.isDir ? "Folder" : file.size}
+                  </p>
+                </div>
+                <FileActionsMenu
+                  file={file}
+                  isStarred={isStarred}
+                  actions={actions}
+                  className={cn(REVEAL_ON_HOVER, "data-[state=open]:opacity-100")}
+                />
               </div>
             </div>
-          </motion.div>
+          </li>
         );
       })}
-
-      <RenameDialog
-        open={renameDialog.open}
-        onOpenChange={(open) => setRenameDialog({ ...renameDialog, open })}
-        fileName={renameDialog.fileName}
-        currentPath={currentPath}
-        onSuccess={onRefresh}
-      />
-
-      <MoveDialog
-        open={moveDialog.open}
-        onOpenChange={(open) => setMoveDialog({ ...moveDialog, open })}
-        fileName={moveDialog.fileName}
-        currentPath={currentPath}
-        onSuccess={onRefresh}
-        mode={moveDialog.mode}
-      />
-
-      <ShareLinkDialog
-        open={shareDialog.open}
-        onOpenChange={(open) => setShareDialog({ ...shareDialog, open })}
-        fileName={shareDialog.fileName}
-        currentPath={currentPath}
-        isDir={shareDialog.isDir}
-      />
-
-      <AlertDialog
-        open={deleteConfirm.open}
-        onOpenChange={(open) => setDeleteConfirm({ ...deleteConfirm, open })}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Move to Trash</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to move{" "}
-              <span className="font-semibold">"{deleteConfirm.fileName}"</span>{" "}
-              to trash?
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                onDelete(
-                  deleteConfirm.fileName,
-                  e as unknown as React.MouseEvent,
-                );
-                setDeleteConfirm({ open: false, fileName: "" });
-              }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+    </ul>
   );
 };

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -91,30 +92,76 @@ func IsSensitiveRequestPath(reqPath string) bool {
 	return false
 }
 
-// ResolvePath safely resolves a relative path within the shared directory
-func ResolvePath(sharedDir, reqPath string) (string, error) {
-	if reqPath == "" {
-		return sharedDir, nil
-	}
+// errPathTraversal is returned by ResolvePath when a request path would
+// resolve outside the shared directory.
+var errPathTraversal = errors.New("path traversal attempt")
 
-	clean := filepath.Clean(reqPath)
-	target := filepath.Join(sharedDir, clean)
+// ResolvePath safely resolves a relative path within the shared directory.
+//
+// The request path is always interpreted relative to sharedDir (a leading
+// "/" does not reach the filesystem root). The result is rejected when it
+// would land outside sharedDir, either lexically ("..", or a sibling such as
+// /srv/share-secret for /srv/share — a plain prefix check is not enough) or
+// through a symlink inside the share that points elsewhere. The returned path
+// is the lexical absolute path (symlinks are not substituted).
+func ResolvePath(sharedDir, reqPath string) (string, error) {
+	if strings.ContainsRune(reqPath, 0) {
+		return "", errPathTraversal
+	}
 
 	absShared, err := filepath.Abs(sharedDir)
 	if err != nil {
 		return "", err
 	}
 
-	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return "", err
+	// filepath.Join cleans the result and collapses "..".
+	absTarget := filepath.Join(absShared, filepath.FromSlash(reqPath))
+	if !isPathWithin(absShared, absTarget) {
+		return "", errPathTraversal
 	}
 
-	if !strings.HasPrefix(absTarget, absShared) {
-		return "", fmt.Errorf("path traversal attempt")
+	// Defeat symlink escapes: resolve the deepest existing ancestor of the
+	// target and make sure its real location is still inside the real share.
+	realShared, err := filepath.EvalSymlinks(absShared)
+	if err != nil {
+		// The share root does not exist (yet); nothing below it can be a
+		// symlink.
+		return absTarget, nil
+	}
+	realTarget, err := evalDeepestExisting(absTarget)
+	if err != nil || !isPathWithin(realShared, realTarget) {
+		return "", errPathTraversal
 	}
 
 	return absTarget, nil
+}
+
+// evalDeepestExisting resolves symlinks in the longest existing prefix of p
+// and re-appends the not-yet-existing remainder.
+func evalDeepestExisting(p string) (string, error) {
+	var suffix []string
+	cur := p
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			real, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				// Dangling symlink or permission problem: refuse.
+				return "", errPathTraversal
+			}
+			for i := len(suffix) - 1; i >= 0; i-- {
+				real = filepath.Join(real, suffix[i])
+			}
+			return real, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p, nil
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // isPathWithin reports whether target is base itself or lives inside base.
@@ -126,7 +173,7 @@ func isPathWithin(base, target string) bool {
 	if rel == "." {
 		return true
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // IsFile checks if the given path is a file

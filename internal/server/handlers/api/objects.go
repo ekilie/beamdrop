@@ -11,6 +11,7 @@ import (
 	"github.com/ekilie/beamdrop/internal"
 	"github.com/ekilie/beamdrop/config"
 	"github.com/ekilie/beamdrop/pkg/errors"
+	"github.com/ekilie/beamdrop/pkg/middleware"
 	"github.com/ekilie/beamdrop/pkg/reqctx"
 	"github.com/ekilie/beamdrop/pkg/storage"
 	"github.com/ekilie/beamdrop/pkg/webhooks"
@@ -105,6 +106,9 @@ func (h *ObjectHandler) getObject(w http.ResponseWriter, r *http.Request, bucket
 	ext := strings.ToLower(filepath.Ext(key))
 	contentType := getContentType(ext)
 	w.Header().Set("Content-Type", contentType)
+	// Objects can be fetched by a browser through presigned query URLs:
+	// sandbox them so stored HTML/SVG cannot run script in the app origin.
+	middleware.SetUserContentHeaders(w, key)
 
 	// Handle Range requests for partial content
 	http.ServeContent(w, r, key, info.LastModified, file)

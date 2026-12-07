@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,10 +12,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { toApiError } from "@/lib/api/errors";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { ActionIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
-import { WarningCallout } from "@/components/management/ManagementKit";
+import { FieldError, WarningCallout } from "@/components/management/ManagementKit";
 import { cn } from "@/lib/utils";
 
 const EVENT_GROUPS: { group: string; prefix: string; events: { value: string; label: string }[] }[] = [
@@ -56,8 +60,24 @@ const EVENT_GROUPS: { group: string; prefix: string; events: { value: string; la
 interface CreateWebhookDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSuccess: () => void;
+  /** Called after the webhook is added. The webhooks list refreshes on its own. */
+  onSuccess?: () => void;
 }
+
+interface CreateWebhookRequest {
+  name: string;
+  url: string;
+  event_types: string[];
+  bucket_scope?: string;
+}
+
+const hostOf = (value: string) => {
+  try {
+    return new URL(value).host || value;
+  } catch {
+    return value; // Not a URL; the raw value still names the webhook.
+  }
+};
 
 function EventChip({
   pressed,
@@ -108,8 +128,37 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
   const [url, setUrl] = useState("");
   const [bucketScope, setBucketScope] = useState("");
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+
+  const createMutation = useMutation({
+    mutationFn: (body: CreateWebhookRequest) =>
+      api<{ secret?: string }>("/api/webhooks", { method: "POST", json: body }),
+    onSuccess: (data, body) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.webhooks.all });
+      onSuccess?.();
+      if (data?.secret) {
+        setCreatedSecret(data.secret);
+      } else {
+        notify.success(`Webhook “${body.name}” added`, { description: hostOf(body.url) });
+        handleOpenChange(false);
+      }
+    },
+    onError: (err, body) => {
+      const e = toApiError(err);
+      // Rejected values (e.g. a localhost or private address) are explained
+      // next to the field, with the dialog left open to fix them.
+      if (e.kind === "validation") {
+        if (/\burl\b/i.test(e.serverMessage ?? "")) setUrlError(describeError(e));
+        else setFormError(describeError(e));
+        return;
+      }
+      notify.error(`Couldn't add a webhook for ${hostOf(body.url)}`, e);
+    },
+  });
+  const isSubmitting = createMutation.isPending;
 
   const urlValid = isValidUrl(url.trim());
   const canSubmit = urlValid && selectedEvents.length > 0 && !isSubmitting;
@@ -127,41 +176,16 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
     );
   };
 
-  const handleCreate = async () => {
+  const handleCreate = () => {
     if (!canSubmit) return;
-    setIsSubmitting(true);
-    try {
-      const res = await fetch("/api/webhooks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim() || "webhook",
-          url: url.trim(),
-          event_types: selectedEvents,
-          bucket_scope: bucketScope.trim() || undefined,
-        }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.error?.message || "Couldn't create webhook");
-      }
-      const data = await res.json();
-      onSuccess();
-      if (data.secret) {
-        setCreatedSecret(data.secret);
-      } else {
-        toast({ title: "Webhook added" });
-        handleOpenChange(false);
-      }
-    } catch (error) {
-      toast({
-        title: "Couldn't create webhook",
-        description: error instanceof Error ? error.message : "Try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsSubmitting(false);
-    }
+    setUrlError(null);
+    setFormError(null);
+    createMutation.mutate({
+      name: name.trim() || "webhook",
+      url: url.trim(),
+      event_types: selectedEvents,
+      bucket_scope: bucketScope.trim() || undefined,
+    });
   };
 
   const reset = () => {
@@ -170,6 +194,9 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
     setBucketScope("");
     setSelectedEvents([]);
     setCreatedSecret(null);
+    setUrlError(null);
+    setFormError(null);
+    createMutation.reset();
   };
 
   function handleOpenChange(next: boolean) {
@@ -217,7 +244,7 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
             className="grid gap-5"
             onSubmit={(e) => {
               e.preventDefault();
-              void handleCreate();
+              handleCreate();
             }}
           >
             <DialogHeader>
@@ -233,14 +260,20 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
                 inputMode="url"
                 placeholder="https://example.com/hooks/beamdrop"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                aria-invalid={url.trim() !== "" && !urlValid}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setUrlError(null);
+                }}
+                aria-invalid={(url.trim() !== "" && !urlValid) || !!urlError}
+                aria-describedby={urlError ? `${uid}-url-error` : undefined}
                 className="font-mono"
                 autoFocus
                 required
               />
-              {url.trim() !== "" && !urlValid && (
+              {url.trim() !== "" && !urlValid ? (
                 <p className="text-xs text-destructive">Enter a full http:// or https:// URL.</p>
+              ) : (
+                <FieldError id={`${uid}-url-error`}>{urlError}</FieldError>
               )}
             </div>
 
@@ -306,6 +339,8 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
                 );
               })}
             </fieldset>
+
+            <FieldError>{formError}</FieldError>
 
             <p className="text-xs text-muted-foreground">
               A signing secret is generated for you and shown once after the webhook is added.

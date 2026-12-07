@@ -191,21 +191,48 @@ export function EmptyPanel({
   );
 }
 
-export function InlineError({ message, onRetry }: { message: string; onRetry: () => void }) {
+/**
+ * Load failure shown in place of the content. `message` says what failed,
+ * `description` why and what to do (usually `describeError(error)`).
+ */
+export function InlineError({
+  message,
+  description,
+  onRetry,
+  retrying = false,
+}: {
+  message: string;
+  description?: string;
+  onRetry: () => void;
+  retrying?: boolean;
+}) {
   return (
     <div
       role="alert"
       className="flex items-center justify-between gap-3 rounded-md border border-destructive/25 bg-destructive/10 px-3 py-2.5 text-sm text-destructive"
     >
-      <span className="flex items-center gap-2">
-        <StatusIcon.error size={16} />
-        {message}
+      <span className="flex min-w-0 items-start gap-2">
+        <StatusIcon.error size={16} className="mt-0.5 shrink-0" />
+        <span className="min-w-0">
+          <span className="block">{message}</span>
+          {description && <span className="mt-0.5 block text-foreground/80">{description}</span>}
+        </span>
       </span>
-      <Button variant="outline" size="sm" onClick={onRetry}>
+      <Button variant="outline" size="sm" onClick={onRetry} disabled={retrying} className="shrink-0">
         <ActionIcon.refresh size={14} />
-        Retry
+        {retrying ? "Retrying…" : "Try again"}
       </Button>
     </div>
+  );
+}
+
+/** Field-level error under an input; pair with `aria-invalid` and `aria-describedby`. */
+export function FieldError({ id, children }: { id?: string; children?: ReactNode }) {
+  if (!children) return null;
+  return (
+    <p id={id} role="alert" className="text-xs text-destructive">
+      {children}
+    </p>
   );
 }
 

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -37,7 +38,9 @@ import {
 } from "@/components/ui/sheet";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { buttonVariants } from "@/components/ui/button";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { copyText } from "@/lib/clipboard";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
@@ -84,62 +87,67 @@ const downloadUrl = (token: string) =>
 const baseName = (path: string) => path.split("/").filter(Boolean).pop() || path;
 
 export function SharesManagementPage() {
-  const [links, setLinks] = useState<ShareableLink[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
-  const [selected, setSelected] = useState<ShareableLink | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [qrFor, setQrFor] = useState<ShareableLink | null>(null);
   const [toRevoke, setToRevoke] = useState<ShareableLink | null>(null);
 
-  const fetchLinks = useCallback(async () => {
-    setIsLoading(true);
-    setLoadError(false);
-    try {
-      const response = await fetch("/api/shares/list");
-      if (!response.ok) throw new Error("list failed");
-      const data = await response.json();
-      setLinks(Array.isArray(data) ? data : []);
-    } catch {
-      setLoadError(true);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchLinks();
-  }, [fetchLinks]);
+  const linksQuery = useQuery({
+    queryKey: queryKeys.shares.all,
+    queryFn: async ({ signal }) => {
+      const data = await api<unknown>("/api/shares/list", { signal });
+      return Array.isArray(data) ? (data as ShareableLink[]) : [];
+    },
+    meta: { errorTitle: "Couldn't refresh share links" },
+  });
+  const links = linksQuery.data ?? [];
+  const isLoading = linksQuery.isPending && !linksQuery.isError;
+  // Only a failed first load replaces the table; a failed background refresh
+  // keeps the last list on screen and toasts (see queryClient meta).
+  const loadError = linksQuery.isError && linksQuery.data === undefined;
+  const selected = links.find((l) => l.id === selectedId) ?? null;
+  const setSelected = (link: ShareableLink | null) => setSelectedId(link?.id ?? null);
 
   const copyLink = async (link: ShareableLink, kind: "share" | "download" = "share") => {
     try {
       await copyText(kind === "share" ? shareUrl(link.token) : downloadUrl(link.token));
-      toast({ title: kind === "share" ? "Link copied" : "Download link copied" });
-    } catch {
-      toast({
-        title: "Couldn't copy",
-        description: "The browser blocked clipboard access.",
-        variant: "destructive",
+      notify.success(kind === "share" ? "Share link copied" : "Download link copied", {
+        description: baseName(link.path),
       });
+    } catch {
+      notify.error(
+        kind === "share"
+          ? `Couldn't copy the link to ${baseName(link.path)}`
+          : `Couldn't copy the download link to ${baseName(link.path)}`,
+        undefined,
+        { description: "The browser blocked clipboard access. Open the details and copy the link from there." },
+      );
     }
   };
 
-  const revoke = async () => {
-    const link = toRevoke;
-    if (!link) return;
-    try {
-      const response = await fetch(`/api/shares/delete?token=${encodeURIComponent(link.token)}`, {
-        method: "DELETE",
+  const revokeMutation = useMutation({
+    mutationFn: (link: ShareableLink) =>
+      api(`/api/shares/delete?token=${encodeURIComponent(link.token)}`, { method: "DELETE" }),
+    onSuccess: (_data, link) => {
+      notify.success(`Link to ${baseName(link.path)} revoked`);
+      queryClient.setQueryData<ShareableLink[]>(queryKeys.shares.all, (prev) =>
+        prev?.filter((l) => l.id !== link.id),
+      );
+      setSelectedId((id) => (id === link.id ? null : id));
+    },
+    onError: (err, link) => {
+      notify.error(`Couldn't revoke the link to ${baseName(link.path)}`, err, {
+        retry: () => revokeMutation.mutate(link),
       });
-      if (!response.ok) throw new Error("delete failed");
-      toast({ title: "Share link revoked", description: baseName(link.path) });
-      setLinks((prev) => prev.filter((l) => l.id !== link.id));
-      if (selected?.id === link.id) setSelected(null);
-    } catch {
-      toast({ title: "Couldn't revoke link", description: "Try again.", variant: "destructive" });
-    } finally {
-      setToRevoke(null);
-    }
+    },
+    // A 404 means it was already gone; either way the list should match the server.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.shares.all }),
+  });
+
+  const revoke = () => {
+    if (toRevoke) revokeMutation.mutate(toRevoke);
+    setToRevoke(null);
   };
 
   const rowMenu = (link: ShareableLink) => (
@@ -194,14 +202,21 @@ export function SharesManagementPage() {
         }
         primary={!isLoading && !loadError && links.length === 0 ? undefined : newLinkButton}
         overflow={
-          <DropdownMenuItem onSelect={() => void fetchLinks()}>
+          <DropdownMenuItem onSelect={() => void linksQuery.refetch()}>
             <ActionIcon.refresh size={16} />
             Refresh
           </DropdownMenuItem>
         }
       />
 
-      {loadError && <InlineError message="Couldn't load share links." onRetry={() => void fetchLinks()} />}
+      {loadError && (
+        <InlineError
+          message="Couldn't load share links."
+          description={describeError(linksQuery.error)}
+          onRetry={() => void linksQuery.refetch()}
+          retrying={linksQuery.isFetching}
+        />
+      )}
 
       {!isLoading && !loadError && links.length === 0 ? (
         <EmptyPanel
@@ -438,7 +453,6 @@ export function SharesManagementPage() {
         onOpenChange={setCreateOpen}
         fileName=""
         currentPath="."
-        onCreated={() => void fetchLinks()}
       />
 
       <AlertDialog open={!!toRevoke} onOpenChange={(o) => !o && setToRevoke(null)}>
@@ -455,7 +469,7 @@ export function SharesManagementPage() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className={buttonVariants({ variant: "destructive" })}
-              onClick={() => void revoke()}
+              onClick={revoke}
             >
               Revoke
             </AlertDialogAction>

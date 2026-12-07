@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,15 +19,26 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { toApiError } from "@/lib/api/errors";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { ActionIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
-import { WarningCallout } from "@/components/management/ManagementKit";
+import { FieldError, WarningCallout } from "@/components/management/ManagementKit";
 
 interface CreateApiKeyDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSuccess: () => void;
+  /** Called after a key is created. The API keys list refreshes on its own. */
+  onSuccess?: () => void;
+}
+
+interface CreateKeyRequest {
+  name: string;
+  permissions: string;
+  bucketScope?: string;
+  expiresIn?: number;
 }
 
 interface CreatedKey {
@@ -98,40 +110,40 @@ export function CreateApiKeyDialog({ open, onOpenChange, onSuccess }: CreateApiK
   const [permissions, setPermissions] = useState("read,write");
   const [bucketScope, setBucketScope] = useState("");
   const [expiresIn, setExpiresIn] = useState("never");
-  const [isCreating, setIsCreating] = useState(false);
   const [createdKey, setCreatedKey] = useState<CreatedKey | null>(null);
   const [showSecret, setShowSecret] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
 
-  const handleCreate = async () => {
-    if (!name.trim()) return;
-    setIsCreating(true);
-    try {
-      const body: Record<string, unknown> = { name: name.trim(), permissions };
-      if (bucketScope.trim()) body.bucketScope = bucketScope.trim();
-      if (expiresIn !== "never") body.expiresIn = parseInt(expiresIn, 10);
-
-      const response = await fetch("/api/v1/keys", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => null);
-        throw new Error(error?.error?.message || "Couldn't create API key");
-      }
-      const data = await response.json();
+  const createMutation = useMutation({
+    mutationFn: (body: CreateKeyRequest) => api<CreatedKey>("/api/v1/keys", { method: "POST", json: body }),
+    onSuccess: (data) => {
       setCreatedKey({ name: data.name, accessKeyId: data.accessKeyId, secretKey: data.secretKey });
-      onSuccess();
-    } catch (err) {
-      toast({
-        title: "Couldn't create API key",
-        description: err instanceof Error ? err.message : "Try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsCreating(false);
-    }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys.all });
+      onSuccess?.();
+    },
+    onError: (err, body) => {
+      const e = toApiError(err);
+      // The server rejected a value: say which, and keep the form open to fix it.
+      if (e.kind === "validation") {
+        if (/\bname\b/i.test(e.serverMessage ?? "")) setNameError(describeError(e));
+        else setFormError(describeError(e));
+        return;
+      }
+      notify.error(`Couldn't create API key “${body.name}”`, e);
+    },
+  });
+  const isCreating = createMutation.isPending;
+
+  const handleCreate = () => {
+    if (isCreating || !name.trim()) return;
+    setNameError(null);
+    setFormError(null);
+    const body: CreateKeyRequest = { name: name.trim(), permissions };
+    if (bucketScope.trim()) body.bucketScope = bucketScope.trim();
+    if (expiresIn !== "never") body.expiresIn = parseInt(expiresIn, 10);
+    createMutation.mutate(body);
   };
 
   const reset = () => {
@@ -141,6 +153,9 @@ export function CreateApiKeyDialog({ open, onOpenChange, onSuccess }: CreateApiK
     setExpiresIn("never");
     setCreatedKey(null);
     setShowSecret(false);
+    setNameError(null);
+    setFormError(null);
+    createMutation.reset();
   };
 
   const handleOpenChange = (next: boolean) => {
@@ -200,7 +215,7 @@ export function CreateApiKeyDialog({ open, onOpenChange, onSuccess }: CreateApiK
             className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
-              void handleCreate();
+              handleCreate();
             }}
           >
             <div className="space-y-1.5">
@@ -208,12 +223,18 @@ export function CreateApiKeyDialog({ open, onOpenChange, onSuccess }: CreateApiK
               <Input
                 id={`${uid}-name`}
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setNameError(null);
+                }}
                 placeholder="CI pipeline"
                 autoComplete="off"
+                aria-invalid={!!nameError}
+                aria-describedby={nameError ? `${uid}-name-error` : undefined}
                 autoFocus
                 required
               />
+              <FieldError id={`${uid}-name-error`}>{nameError}</FieldError>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
@@ -262,6 +283,8 @@ export function CreateApiKeyDialog({ open, onOpenChange, onSuccess }: CreateApiK
                 className="font-mono"
               />
             </div>
+
+            <FieldError>{formError}</FieldError>
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>

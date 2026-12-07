@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -29,7 +30,9 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { copyText } from "@/lib/clipboard";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
@@ -80,68 +83,55 @@ function formatPermissions(permissions?: string) {
 
 export function ApiKeysPage() {
   const navigate = useNavigate();
-  const [keys, setKeys] = useState<ApiKey[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
-  const [selected, setSelected] = useState<ApiKey | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [toRevoke, setToRevoke] = useState<ApiKey | null>(null);
 
-  const fetchKeys = useCallback(async () => {
-    setIsLoading(true);
-    setLoadError(false);
-    try {
-      const response = await fetch("/api/v1/keys");
-      if (!response.ok) throw new Error("list failed");
-      const data = await response.json();
-      setKeys(data.keys || []);
-    } catch {
-      setLoadError(true);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchKeys();
-  }, [fetchKeys]);
+  const keysQuery = useQuery({
+    queryKey: queryKeys.apiKeys.all,
+    queryFn: async ({ signal }) => {
+      const data = await api<{ keys?: ApiKey[] }>("/api/v1/keys", { signal });
+      return data?.keys || [];
+    },
+    meta: { errorTitle: "Couldn't refresh API keys" },
+  });
+  const keys = keysQuery.data ?? [];
+  const isLoading = keysQuery.isPending && !keysQuery.isError;
+  // A failed background refresh keeps the last list and toasts instead.
+  const loadError = keysQuery.isError && keysQuery.data === undefined;
+  const selected = keys.find((k) => k.id === selectedId) ?? null;
+  const setSelected = (key: ApiKey | null) => setSelectedId(key?.id ?? null);
 
   const copyKeyId = async (key: ApiKey) => {
     try {
       await copyText(key.accessKeyId);
-      toast({ title: "Access key ID copied" });
+      notify.success("Access key ID copied", { description: key.name });
     } catch {
-      toast({
-        title: "Couldn't copy",
-        description: "The browser blocked clipboard access.",
-        variant: "destructive",
+      notify.error(`Couldn't copy the access key ID of “${key.name}”`, undefined, {
+        description: "The browser blocked clipboard access. Open the details and copy it from there.",
       });
     }
   };
 
-  const revoke = async () => {
-    const key = toRevoke;
-    if (!key) return;
-    try {
-      const response = await fetch(`/api/v1/keys?accessKeyId=${encodeURIComponent(key.accessKeyId)}`, {
-        method: "DELETE",
-      });
-      if (!response.ok) {
-        const error = await response.json().catch(() => null);
-        throw new Error(error?.error?.message || "Couldn't revoke key");
-      }
-      toast({ title: "API key revoked", description: key.name });
-      setKeys((prev) => prev.filter((k) => k.id !== key.id));
-      if (selected?.id === key.id) setSelected(null);
-    } catch (err) {
-      toast({
-        title: "Couldn't revoke key",
-        description: err instanceof Error ? err.message : "Try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setToRevoke(null);
-    }
+  const revokeMutation = useMutation({
+    mutationFn: (key: ApiKey) =>
+      api(`/api/v1/keys?accessKeyId=${encodeURIComponent(key.accessKeyId)}`, { method: "DELETE" }),
+    onSuccess: (_data, key) => {
+      notify.success(`API key “${key.name}” revoked`);
+      queryClient.setQueryData<ApiKey[]>(queryKeys.apiKeys.all, (prev) => prev?.filter((k) => k.id !== key.id));
+      setSelectedId((id) => (id === key.id ? null : id));
+    },
+    onError: (err, key) => {
+      notify.error(`Couldn't revoke API key “${key.name}”`, err, { retry: () => revokeMutation.mutate(key) });
+    },
+    // A 404 means it was already revoked; refetch either way so the list matches the server.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys.all }),
+  });
+
+  const revoke = () => {
+    if (toRevoke) revokeMutation.mutate(toRevoke);
+    setToRevoke(null);
   };
 
   const createButton = (
@@ -167,7 +157,7 @@ export function ApiKeysPage() {
         primary={!isLoading && !loadError && keys.length === 0 ? undefined : createButton}
         overflow={
           <>
-            <DropdownMenuItem onSelect={() => void fetchKeys()}>
+            <DropdownMenuItem onSelect={() => void keysQuery.refetch()}>
               <ActionIcon.refresh size={16} />
               Refresh
             </DropdownMenuItem>
@@ -179,7 +169,14 @@ export function ApiKeysPage() {
         }
       />
 
-      {loadError && <InlineError message="Couldn't load API keys." onRetry={() => void fetchKeys()} />}
+      {loadError && (
+        <InlineError
+          message="Couldn't load API keys."
+          description={describeError(keysQuery.error)}
+          onRetry={() => void keysQuery.refetch()}
+          retrying={keysQuery.isFetching}
+        />
+      )}
 
       {!isLoading && !loadError && keys.length === 0 ? (
         <EmptyPanel
@@ -371,7 +368,7 @@ export function ApiKeysPage() {
         </SheetContent>
       </Sheet>
 
-      <CreateApiKeyDialog open={createOpen} onOpenChange={setCreateOpen} onSuccess={() => void fetchKeys()} />
+      <CreateApiKeyDialog open={createOpen} onOpenChange={setCreateOpen} />
 
       <AlertDialog open={!!toRevoke} onOpenChange={(o) => !o && setToRevoke(null)}>
         <AlertDialogContent>
@@ -385,7 +382,7 @@ export function ApiKeysPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => void revoke()}>
+            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={revoke}>
               Revoke
             </AlertDialogAction>
           </AlertDialogFooter>

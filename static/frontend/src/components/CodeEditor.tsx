@@ -82,6 +82,17 @@ function getLanguageFromExtension(ext: string): string {
   return languageMap[ext] || "text";
 }
 
+
+/** Escape text so it can be inserted as HTML without being parsed as markup. */
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function CodeEditor({
   initialFileName = "",
   initialContent = "",
@@ -208,9 +219,12 @@ export function CodeEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The editor renders highlight()'s return value as HTML, so every
+  // non-Prism path must escape the raw file text (otherwise a .txt/.html file
+  // containing markup runs as script in the app origin).
   const highlightCode = (code: string): string => {
     if (!isCode || !code || !code.trim()) {
-      return code;
+      return escapeHtml(code);
     }
 
     // Map language names to Prism language identifiers
@@ -241,12 +255,12 @@ export function CodeEditor({
     const prismLang = prismLanguageMap[language];
 
     if (!prismLang) {
-      return code;
+      return escapeHtml(code);
     }
 
     const prismLanguage = Prism.languages[prismLang];
     if (!prismLanguage || typeof prismLanguage !== "object") {
-      return code;
+      return escapeHtml(code);
     }
 
     try {
@@ -254,7 +268,7 @@ export function CodeEditor({
     } catch (e) {
       // If highlighting fails, return unhighlighted code
       console.warn("Prism highlighting error for language:", prismLang, e);
-      return code;
+      return escapeHtml(code);
     }
   };
 

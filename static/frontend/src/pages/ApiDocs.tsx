@@ -3,7 +3,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
-import { StatusIcon } from "@/components/icons/actions";
+import { ActionIcon, StatusIcon } from "@/components/icons/actions";
+import { Button } from "@/components/ui/button";
+import { docsUrl } from "@/lib/links";
 import { cn } from "@/lib/utils";
 
 interface Endpoint {
@@ -703,6 +705,14 @@ export default function ApiDocsPage() {
             <CopyConfirmButton value={baseUrl} label="Copy base URL" iconOnly variant="ghost" className="size-7" />
           </span>
           </>
+        }
+        actions={
+          <Button asChild variant="outline">
+            <a href={docsUrl("/api")} target="_blank" rel="noopener noreferrer">
+              Full documentation
+              <ActionIcon.openExternal size={16} />
+            </a>
+          </Button>
         }
       />
 

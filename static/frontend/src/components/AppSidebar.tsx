@@ -25,6 +25,7 @@ import {
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { LogoMark } from "@/components/brand/Logo";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
+import { DOCS_URL } from "@/lib/links";
 import { useAuth } from "@/context/auth";
 import { cn } from "@/lib/utils";
 
@@ -526,6 +527,23 @@ export function AppSidebar() {
       <SidebarFooter className="border-t border-sidebar-border p-2">
         <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
           <ThemeToggle />
+          <Tooltip>
+            <AnimateIcon animateOnHover asChild>
+              <TooltipTrigger asChild>
+                <Button
+                  asChild
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" aria-label="Documentation (opens docs.beamdrop.cloud)">
+                    <PlaceIcon.apiDocs size={16} />
+                  </a>
+                </Button>
+              </TooltipTrigger>
+            </AnimateIcon>
+            <TooltipContent side={collapsedDesktop ? "right" : "top"}>Documentation</TooltipContent>
+          </Tooltip>
           {isAuthEnabled && (
             <Tooltip>
               <AnimateIcon animateOnHover asChild>

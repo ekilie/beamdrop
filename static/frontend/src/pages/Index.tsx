@@ -24,7 +24,11 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { toast } from "@/hooks/use-toast";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api/client";
+import { toApiError } from "@/lib/api/errors";
+import { describeError, describeFailures, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { useSettings } from "@/context/settings";
 import Footer from "@/components/Footer";
@@ -47,11 +51,18 @@ import { ActionIcon, StatusIcon } from "@/components/icons/actions";
 import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
 import SplitButton from "@/components/watermelon/split-button";
 import { CommandSearch, type CommandItem } from "@/components/watermelon/command-search";
-import { cn, getFileIcon, parseModTime, parseSize, readErrorMessage } from "@/lib/utils";
+import { cn, getFileIcon, parseModTime, parseSize } from "@/lib/utils";
 import { dirname, displayPath, downloadUrl, joinPath, normalizeFilePath } from "@/lib/filePath";
 
 export type { FileItem };
 
+interface StarredEntry {
+  filePath: string;
+}
+
+const NO_FILES: FileItem[] = [];
+
+/** "a.txt: reason" for one failure, "a.txt, b.txt and 2 more: reason" for several. */
 type ViewMode = "table" | "grid";
 const isViewMode = (v: string): v is ViewMode => v === "table" || v === "grid";
 
@@ -90,53 +101,37 @@ const Index = () => {
 
   /* ------------------------------ data ------------------------------ */
 
-  const [files, setFiles] = useState<FileItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [starredFiles, setStarredFiles] = useState<Set<string>>(new Set());
+  const queryClient = useQueryClient();
 
-  const fetchFiles = useCallback(
-    async (path: string = currentPath, { quiet = false }: { quiet?: boolean } = {}) => {
-      if (!quiet) setIsLoading(true);
-      try {
-        const response = await fetch(`/files?path=${encodeURIComponent(path)}`);
-        if (!response.ok) {
-          setLoadError(await readErrorMessage(response, "Couldn't load this folder."));
-          setFiles([]);
-          return;
-        }
-        const fileList: FileItem[] = (await response.json()) ?? [];
-        setFiles(fileList);
-        setLoadError(null);
-      } catch {
-        setLoadError("Couldn't reach the server. Check your connection.");
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [currentPath],
+  const filesQuery = useQuery({
+    queryKey: queryKeys.files.list(currentPath),
+    queryFn: async ({ signal }) =>
+      (await api<FileItem[] | null>(`/files?path=${encodeURIComponent(currentPath)}`, { signal })) ?? [],
+    // First-load failures render inline below; this only toasts when a
+    // background refetch fails while the listing is already on screen.
+    meta: { errorTitle: "Couldn't refresh this folder" },
+  });
+  const files = filesQuery.data ?? NO_FILES;
+  // Skeletons on first load, and while "Try again" re-runs a failed first load.
+  const isLoading = filesQuery.isPending || (!filesQuery.data && filesQuery.isFetching);
+  const loadError = !filesQuery.data && filesQuery.isError && !filesQuery.isFetching ? filesQuery.error : null;
+
+  // Stars are decoration for browsing: if they fail to load the list still
+  // works, so this query has no error UI (and no toast) on purpose.
+  const starredQuery = useQuery({
+    queryKey: queryKeys.files.starred,
+    queryFn: async ({ signal }) => (await api<{ starred?: StarredEntry[] | null }>("/starred", { signal })).starred ?? [],
+  });
+  const starredFiles = useMemo(
+    () => new Set((starredQuery.data ?? []).map((item) => item.filePath)),
+    [starredQuery.data],
   );
 
-  const refresh = useCallback(() => fetchFiles(currentPath, { quiet: true }), [fetchFiles, currentPath]);
-
-  const fetchStarredFiles = useCallback(async () => {
-    try {
-      const response = await fetch("/starred");
-      if (!response.ok) return;
-      const data = await response.json();
-      setStarredFiles(new Set<string>((data.starred ?? []).map((item: { filePath: string }) => item.filePath)));
-    } catch {
-      // Stars are not critical for browsing; fail quietly.
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchFiles(currentPath);
-  }, [currentPath, fetchFiles]);
-
-  useEffect(() => {
-    fetchStarredFiles();
-  }, [fetchStarredFiles]);
+  /** Refetch everything file-shaped that is on screen (listing, stars, search). */
+  const refresh = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: queryKeys.files.all }),
+    [queryClient],
+  );
 
   /* --------------------------- view state --------------------------- */
 
@@ -271,84 +266,99 @@ const Index = () => {
     [currentPath],
   );
 
-  const deleteEntries = async (names: string[]) => {
-    let ok = 0;
-    let lastError = "";
-    for (const name of names) {
-      try {
-        const response = await fetch("/trash", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sourcePath: joinPath(currentPath, name) }),
-        });
-        if (response.ok) ok++;
-        else lastError = await readErrorMessage(response, "Failed to move to trash.");
-      } catch {
-        lastError = "Check your connection and try again.";
+  const deleteMutation = useMutation({
+    // One request per entry so a single failure doesn't sink the rest.
+    mutationFn: async ({ names, dir }: { names: string[]; dir: string }) => {
+      const failures: { name: string; error: unknown }[] = [];
+      let ok = 0;
+      for (const name of names) {
+        try {
+          await api("/trash", { method: "POST", json: { sourcePath: joinPath(dir, name) } });
+          ok++;
+        } catch (error) {
+          failures.push({ name, error });
+          // Signed out: every further request would fail the same way.
+          if (toApiError(error).kind === "session") break;
+        }
       }
-    }
-    if (ok === names.length) {
-      toast({
-        title: names.length === 1 ? "Moved to trash" : `${ok} items moved to trash`,
-        description: names.length === 1 ? names[0] : undefined,
-      });
-    } else {
-      toast({
-        title: ok > 0 ? `Deleted ${ok} of ${names.length}` : "Couldn't delete",
-        description: lastError,
-        variant: "destructive",
-      });
-    }
-    if (ok > 0) {
-      setSelectedFiles((prev) => {
-        const next = new Set(prev);
-        names.forEach((n) => next.delete(n));
-        return next;
-      });
-      refresh();
-    }
+      return { ok, failures };
+    },
+    onSuccess: ({ ok, failures }, { names }) => {
+      if (failures.length === 0) {
+        notify.success(names.length === 1 ? `Moved ${names[0]} to trash` : `Moved ${ok} items to trash`);
+      } else if (failures.some((f) => toApiError(f.error).kind === "session")) {
+        // The auth context announces the expired session and signs out.
+      } else if (ok > 0) {
+        notify.warning(`Deleted ${ok} of ${names.length} items`, {
+          description: `Couldn't delete ${describeFailures(failures)}`,
+        });
+      } else {
+        notify.error(
+          names.length === 1 ? `Couldn't delete ${names[0]}` : `Couldn't delete ${names.length} items`,
+          failures[0].error,
+          { retry: () => deleteEntries(names) },
+        );
+      }
+      if (ok > 0) {
+        const failed = new Set(failures.map((f) => f.name));
+        setSelectedFiles((prev) => {
+          const next = new Set(prev);
+          names.forEach((n) => !failed.has(n) && next.delete(n));
+          return next;
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
+      }
+    },
+  });
+
+  const deleteEntries = (names: string[]) => deleteMutation.mutate({ names, dir: currentPath });
+
+  const setStarLocally = (dir: string, filePath: string, starred: boolean) => {
+    queryClient.setQueryData<StarredEntry[]>(queryKeys.files.starred, (prev = []) =>
+      starred
+        ? prev.some((s) => s.filePath === filePath)
+          ? prev
+          : [...prev, { filePath }]
+        : prev.filter((s) => s.filePath !== filePath),
+    );
+    queryClient.setQueryData<FileItem[]>(queryKeys.files.list(dir), (prev) =>
+      prev?.map((f) => ((f.path || joinPath(dir, f.name)) === filePath ? { ...f, isStarred: starred } : f)),
+    );
   };
 
-  const toggleStar = async (file: FileItem) => {
+  const starMutation = useMutation({
+    mutationFn: ({ filePath }: { file: FileItem; filePath: string; dir: string; wasStarred: boolean }) =>
+      api<{ starred?: string | boolean }>("/star", { method: "POST", json: { filePath } }),
+    onMutate: async ({ filePath, dir, wasStarred }) => {
+      // Don't let an in-flight refetch overwrite the optimistic star.
+      await queryClient.cancelQueries({ queryKey: queryKeys.files.starred });
+      setStarLocally(dir, filePath, !wasStarred);
+    },
+    onSuccess: (result, { file, filePath, dir }) => {
+      const isStarred = result?.starred === "true" || result?.starred === true;
+      setStarLocally(dir, filePath, isStarred);
+      notify.success(isStarred ? `Starred ${file.name}` : `Removed the star from ${file.name}`);
+    },
+    onError: (error, { file, filePath, dir, wasStarred }) => {
+      setStarLocally(dir, filePath, wasStarred);
+      notify.error(wasStarred ? `Couldn't remove the star from ${file.name}` : `Couldn't star ${file.name}`, error, {
+        retry: () => toggleStar(file),
+      });
+    },
+  });
+
+  const toggleStar = (file: FileItem) => {
     const filePath = pathOf(file);
     const wasStarred = file.isStarred ?? starredFiles.has(filePath);
-    const apply = (starred: boolean) => {
-      setStarredFiles((prev) => {
-        const next = new Set(prev);
-        if (starred) next.add(filePath);
-        else next.delete(filePath);
-        return next;
-      });
-      setFiles((prev) => prev.map((f) => (pathOf(f) === filePath ? { ...f, isStarred: starred } : f)));
-    };
-
-    apply(!wasStarred); // optimistic
-    try {
-      const response = await fetch("/star", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filePath }),
-      });
-      if (!response.ok) throw new Error(await readErrorMessage(response, "Failed to update star."));
-      const result = await response.json();
-      const isStarred = result.starred === "true" || result.starred === true;
-      apply(isStarred);
-      toast({ title: isStarred ? "Starred" : "Star removed", description: file.name });
-    } catch (err) {
-      apply(wasStarred);
-      toast({
-        title: "Couldn't update star",
-        description: err instanceof Error ? err.message : undefined,
-        variant: "destructive",
-      });
-    }
+    starMutation.mutate({ file, filePath, dir: currentPath, wasStarred });
   };
 
   const actions: FileActions = {
     open: (file) => (file.isDir ? handleNavigate(pathOf(file)) : openPreview(pathOf(file))),
     download: (file) => {
-      triggerDownload(pathOf(file), file.isDir ? `${file.name}.zip` : file.name);
-      toast({ title: "Download started", description: file.isDir ? `${file.name}.zip` : file.name });
+      const name = file.isDir ? `${file.name}.zip` : file.name;
+      triggerDownload(pathOf(file), name);
+      notify.info(`Downloading ${name}`);
     },
     share: (file) => setShareTarget(file),
     rename: (file) => setRenameTarget(file),
@@ -358,7 +368,7 @@ const Index = () => {
         mode: "move",
       }),
     copy: (file) => setMoveTarget({ names: [file.name], mode: "copy" }),
-    toggleStar: (file) => void toggleStar(file),
+    toggleStar: (file) => toggleStar(file),
     // Deleting a selected row acts on the whole selection.
     requestDelete: (file) =>
       setDeleteTarget(selectedFiles.has(file.name) && selectedFiles.size > 1 ? [...selectedFiles] : [file.name]),
@@ -373,35 +383,48 @@ const Index = () => {
       triggerDownload(pathOf(file), file.isDir ? `${name}.zip` : name);
       count++;
     }
-    toast({ title: count === 1 ? "Download started" : `${count} downloads started` });
+    notify.info(count === 1 ? "Downloading 1 item" : `Downloading ${count} items`);
   };
 
   /* ------------------------- clipboard paste ------------------------ */
 
   const uploadClipboardImages = useCallback(
-    async (images: File[]) => {
-      const results = await Promise.all(
-        images.map((image) => {
-          const suffix =
-            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-              ? crypto.randomUUID()
-              : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-          const name = image.name && image.name.trim() !== "" ? image.name : `clipboard-${suffix}.png`;
-          return uploadFileXHR(image, currentPath, undefined, name).promise;
-        }),
-      );
-      const failed = results.filter((r) => !r.ok);
-      const ok = results.length - failed.length;
-      if (ok > 0) {
-        refresh();
-        toast({
-          title: ok === 1 ? "Pasted image uploaded" : `${ok} pasted images uploaded`,
-          description: `Saved to ${displayPath(currentPath)}`,
-        });
+    (images: File[]) => {
+      async function run(batch: File[]): Promise<void> {
+        const results = await Promise.all(
+          batch.map(async (image) => {
+            const suffix =
+              typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                ? crypto.randomUUID()
+                : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const name = image.name && image.name.trim() !== "" ? image.name : `clipboard-${suffix}.png`;
+            return { name, ...(await uploadFileXHR(image, currentPath, undefined, name).promise) };
+          }),
+        );
+        const failed = results.filter((r) => !r.ok).map((r) => ({ name: r.name, error: r.error }));
+        const ok = results.length - failed.length;
+        const where = displayPath(currentPath);
+        if (ok > 0) refresh();
+
+        if (failed.length === 0) {
+          notify.success(ok === 1 ? `Pasted image saved to ${where}` : `${ok} pasted images saved to ${where}`, {
+            description: ok === 1 ? results[0].name : undefined,
+          });
+        } else if (failed.some((f) => toApiError(f.error).kind === "session")) {
+          // The auth context announces the expired session and signs out.
+        } else if (ok > 0) {
+          notify.warning(`Saved ${ok} of ${results.length} pasted images to ${where}`, {
+            description: `Couldn't upload ${describeFailures(failed)}`,
+          });
+        } else {
+          notify.error(
+            batch.length === 1 ? "Couldn't upload the pasted image" : `Couldn't upload ${batch.length} pasted images`,
+            failed[0].error,
+            { retry: () => void run(batch) },
+          );
+        }
       }
-      if (failed.length > 0) {
-        toast({ title: "Couldn't upload pasted image", description: failed[0].message, variant: "destructive" });
-      }
+      return run(images);
     },
     [currentPath, refresh],
   );
@@ -679,10 +702,12 @@ const Index = () => {
             className="flex flex-col items-start gap-3 rounded-lg border border-destructive/25 bg-destructive/10 p-4 text-sm text-destructive sm:flex-row sm:items-center"
           >
             <StatusIcon.error size={16} className="shrink-0" />
-            <p className="flex-1">{loadError}</p>
-            <Button variant="outline" size="sm" onClick={() => fetchFiles(currentPath)}>
+            <p className="flex-1">
+              <span className="font-medium">Couldn't load this folder.</span> {describeError(loadError)}
+            </p>
+            <Button variant="outline" size="sm" onClick={() => void filesQuery.refetch()}>
               <ActionIcon.refresh size={14} />
-              Retry
+              Try again
             </Button>
           </div>
         ) : !isLoading && visibleFiles.length === 0 ? (
@@ -776,7 +801,6 @@ const Index = () => {
           if (!open) setDroppedFiles(undefined);
         }}
         currentPath={currentPath}
-        onUploadComplete={refresh}
         droppedFiles={droppedFiles}
       />
 
@@ -784,7 +808,6 @@ const Index = () => {
         open={newFolderOpen}
         onOpenChange={setNewFolderOpen}
         currentPath={currentPath}
-        onSuccess={refresh}
         existingNames={existingNames}
       />
 
@@ -818,8 +841,6 @@ const Index = () => {
               return next;
             });
           }
-          refresh();
-          fetchStarredFiles();
         }}
         existingNames={existingNames}
       />
@@ -832,7 +853,6 @@ const Index = () => {
         currentPath={currentPath}
         onSuccess={() => {
           if (moveTarget?.mode === "move") clearSelection();
-          refresh();
         }}
       />
 

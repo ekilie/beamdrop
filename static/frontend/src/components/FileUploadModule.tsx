@@ -4,8 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ActionIcon } from "@/components/icons/actions";
 import { LabeledProgressIndicator } from "@/components/watermelon/labeled-progress-indicator";
-import { cn, describeHttpError, formatBytes, getFileIcon, getFileTone } from "@/lib/utils";
+import { cn, formatBytes, getFileIcon, getFileTone } from "@/lib/utils";
 import { displayPath } from "@/lib/filePath";
+import { SESSION_EXPIRED_EVENT } from "@/lib/api/client";
+import { ApiError, errorFromResponse } from "@/lib/api/errors";
+import { describeError } from "@/lib/notify";
+import { getCSRFToken } from "@/lib/csrf";
 
 /* ------------------------------------------------------------------ */
 /* Upload transport                                                    */
@@ -14,14 +18,39 @@ import { displayPath } from "@/lib/filePath";
 export interface UploadResult {
   ok: boolean;
   status: number;
+  /** Human-readable outcome: "Uploaded", or why it failed and what to do. */
   message: string;
+  /** Set when `ok` is false; same shape as failures from `api()`. */
+  error?: ApiError;
+}
+
+
+/** An ApiError for a finished XHR, read the same way `errorFromResponse` reads a fetch Response. */
+async function errorFromXHR(xhr: XMLHttpRequest): Promise<ApiError> {
+  const headers = new Headers();
+  for (const name of ["Content-Type", "Retry-After", "X-Request-ID"]) {
+    const value = xhr.getResponseHeader(name);
+    if (value) headers.set(name, value);
+  }
+  // A Response can't carry status 0/1xx, or a body with 204/205/304.
+  const status = xhr.status >= 200 && xhr.status <= 599 ? xhr.status : 500;
+  const body = [204, 205, 304].includes(status) ? null : xhr.responseText || null;
+  return errorFromResponse(new Response(body, { status, headers }));
+}
+
+/** Row text for a failed upload: describeError, plus the size-limit hint a dropped connection deserves. */
+function uploadFailureMessage(error: ApiError): string {
+  if (error.kind === "unreachable") {
+    return "The connection dropped. The server may have stopped, or the file may exceed a proxy's size limit.";
+  }
+  return describeError(error);
 }
 
 /**
  * Uploads one file to POST /upload (multipart field `file`) into `currentPath`
  * (sent as the `path` form field), reporting progress 0–100. Never rejects:
- * failures resolve with `ok: false` and a human message (413 → size limit,
- * 429 → rate limited, honouring Retry-After).
+ * failures resolve with `ok: false`, an `ApiError` and a human message
+ * (413 → size limit, 429 → rate limited, honouring Retry-After).
  */
 export function uploadFileXHR(
   file: File,
@@ -42,32 +71,28 @@ export function uploadFileXHR(
       if (e.lengthComputable) onProgress?.((e.loaded / e.total) * 100);
     });
 
+    const fail = (error: ApiError) =>
+      resolve({ ok: false, status: error.status ?? 0, message: uploadFailureMessage(error), error });
+
     xhr.onload = () => {
-      let body: unknown = null;
-      try {
-        body = JSON.parse(xhr.responseText);
-      } catch {
-        /* non-JSON */
-      }
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve({ ok: true, status: xhr.status, message: "Uploaded" });
-      } else {
-        resolve({
-          ok: false,
-          status: xhr.status,
-          message: describeHttpError(xhr.status, body, "Upload failed.", xhr.getResponseHeader("Retry-After")),
-        });
+        return;
       }
+      void errorFromXHR(xhr).then((error) => {
+        // Same contract as api(): a 401 hands off to the auth context.
+        if (error.kind === "session") window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+        fail(error);
+      });
     };
     xhr.onerror = () =>
-      resolve({
-        ok: false,
-        status: 0,
-        message: "Connection dropped. The file may exceed the server's size limit.",
-      });
-    xhr.onabort = () => resolve({ ok: false, status: 0, message: "Cancelled." });
+      fail(new ApiError({ kind: navigator.onLine === false ? "offline" : "unreachable" }));
+    xhr.onabort = () => fail(new ApiError({ kind: "aborted" }));
 
     xhr.open("POST", "/upload");
+    // The fetch CSRF interceptor doesn't see XHR, so attach the token by hand.
+    const token = getCSRFToken();
+    if (token) xhr.setRequestHeader("X-CSRF-Token", token);
     xhr.send(formData);
   });
   return { promise, abort: () => xhr.abort() };
@@ -228,8 +253,16 @@ export function UploadRow({ file, status, progress, error, onRemove, onRetry }: 
 /* Multi-file upload module                                            */
 /* ------------------------------------------------------------------ */
 
+export interface UploadBatchResult {
+  /** Files in this run (a retry is a run of one). */
+  total: number;
+  succeeded: number;
+  failures: { name: string; error: ApiError }[];
+}
+
 interface FileUploadModuleProps {
-  onUploadSuccess: (count: number) => void;
+  /** Called once each run finishes, whatever the outcome. */
+  onBatchComplete: (result: UploadBatchResult) => void;
   currentPath?: string;
   className?: string;
   /** Files to enqueue when this array identity changes (e.g. a page-level drop). */
@@ -252,7 +285,7 @@ const CONCURRENCY = 2;
 const newId = () => Math.random().toString(36).slice(2, 10);
 
 export const FileUploadModule = ({
-  onUploadSuccess,
+  onBatchComplete,
   currentPath = ".",
   className,
   initialFiles,
@@ -263,8 +296,10 @@ export const FileUploadModule = ({
   const [isUploading, setIsUploading] = useState(false);
   const queueRef = useRef<UploadFile[]>([]);
   queueRef.current = uploadFiles;
-  const successRef = useRef(onUploadSuccess);
-  successRef.current = onUploadSuccess;
+  // Uploads outlive this component (closing the dialog unmounts it), so the
+  // completion callback is read through a ref at the end of each run.
+  const completeRef = useRef(onBatchComplete);
+  completeRef.current = onBatchComplete;
 
   useEffect(() => onBusyChange?.(isUploading), [isUploading, onBusyChange]);
 
@@ -283,6 +318,7 @@ export const FileUploadModule = ({
       setIsUploading(true);
       let succeeded = 0;
       let next = 0;
+      const failures: UploadBatchResult["failures"] = [];
       const worker = async () => {
         while (next < items.length) {
           const item = items[next++];
@@ -293,6 +329,7 @@ export const FileUploadModule = ({
             succeeded++;
             patch(item.id, { status: "success", progress: 100 });
           } else {
+            failures.push({ name: item.file.name, error: result.error ?? new ApiError({ kind: "unknown" }) });
             patch(item.id, { status: "error", error: result.message });
           }
         }
@@ -300,7 +337,7 @@ export const FileUploadModule = ({
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
       setIsUploading(false);
 
-      if (succeeded > 0) successRef.current(succeeded);
+      completeRef.current({ total: items.length, succeeded, failures });
       // Drop finished rows once everything in this batch succeeded.
       if (succeeded === items.length) {
         const done = new Set(items.map((i) => i.id));

@@ -87,6 +87,15 @@ export function describeError(error: unknown): string {
   }
 }
 
+/** "a.txt, b.txt and 3 more: <reason>" for the description of a partial bulk failure. */
+export function describeFailures(failures: { name: string; error: unknown }[]): string {
+  if (failures.length === 0) return "";
+  const names = failures.map((f) => f.name);
+  const list =
+    names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  return `${list}: ${describeError(failures[0].error)}`;
+}
+
 function withRequestId(text: string, e: ApiError) {
   return e.requestId && (e.kind === "server" || e.kind === "unknown")
     ? `${text} Reference: ${e.requestId.slice(0, 8)}.`

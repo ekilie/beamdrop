@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,8 +11,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { toast } from "@/hooks/use-toast";
-import { readErrorMessage } from "@/lib/utils";
+import { api } from "@/lib/api/client";
+import { toApiError } from "@/lib/api/errors";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { joinPath, validateEntryName } from "@/lib/filePath";
 
 interface RenameDialogProps {
@@ -19,7 +22,8 @@ interface RenameDialogProps {
   onOpenChange: (open: boolean) => void;
   fileName: string;
   currentPath: string;
-  onSuccess: () => void;
+  /** Optional extra hook after the rename; the listing refreshes itself. */
+  onSuccess?: () => void;
   /** Sibling names, for a fast duplicate check. */
   existingNames?: string[];
   isDir?: boolean;
@@ -35,18 +39,43 @@ export function RenameDialog({
   isDir = false,
 }: RenameDialogProps) {
   const [newName, setNewName] = useState(fileName);
-  const [isRenaming, setIsRenaming] = useState(false);
+  /** The server's reason for refusing this name, shown under the field until it changes. */
+  const [serverError, setServerError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (open) setNewName(fileName);
+    if (open) {
+      setNewName(fileName);
+      setServerError(null);
+    }
   }, [open, fileName]);
+
+  const queryClient = useQueryClient();
+  const rename = useMutation({
+    mutationFn: (name: string) =>
+      api("/rename", { method: "POST", json: { oldPath: joinPath(currentPath, fileName), newName: name } }),
+    onSuccess: (_data, name) => {
+      notify.success(`Renamed to ${name}`);
+      // Everything keyed by path (listing, stars, search) may now be stale.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
+      onOpenChange(false);
+      onSuccess?.();
+    },
+    onError: (err) => {
+      const kind = toApiError(err).kind;
+      // Name problems belong next to the name; the dialog stays open to fix it.
+      if (kind === "conflict" || kind === "validation" || kind === "permission") setServerError(describeError(err));
+      else notify.error(`Couldn't rename ${fileName}`, err);
+    },
+  });
+  const isRenaming = rename.isPending;
 
   const trimmed = newName.trim();
   const unchanged = trimmed === fileName;
-  const error =
+  const localError =
     validateEntryName(newName) ??
     (!unchanged && existingNames.includes(trimmed) ? "Something with that name already exists here." : null);
+  const error = localError ?? serverError;
 
   // Select the stem (not the extension) so typing replaces just the name.
   const selectStem = () => {
@@ -56,38 +85,15 @@ export function RenameDialog({
     el.setSelectionRange(0, dot > 0 ? dot : fileName.length);
   };
 
-  const handleRename = async (e?: React.FormEvent) => {
+  const handleRename = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (error || isRenaming) return;
     if (unchanged) {
       onOpenChange(false);
       return;
     }
-
-    setIsRenaming(true);
-    try {
-      const response = await fetch("/rename", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ oldPath: joinPath(currentPath, fileName), newName: trimmed }),
-      });
-
-      if (response.ok) {
-        toast({ title: "Renamed", description: `${fileName} → ${trimmed}` });
-        onOpenChange(false);
-        onSuccess();
-      } else {
-        toast({
-          title: "Couldn't rename",
-          description: await readErrorMessage(response, "Failed to rename."),
-          variant: "destructive",
-        });
-      }
-    } catch {
-      toast({ title: "Couldn't rename", description: "Check your connection and try again.", variant: "destructive" });
-    } finally {
-      setIsRenaming(false);
-    }
+    setServerError(null);
+    rename.mutate(trimmed);
   };
 
   return (
@@ -113,7 +119,10 @@ export function RenameDialog({
               ref={inputRef}
               id="newName"
               value={newName}
-              onChange={(e) => setNewName(e.target.value)}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                setServerError(null);
+              }}
               className="font-mono"
               autoComplete="off"
               spellCheck={false}

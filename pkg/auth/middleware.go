@@ -9,16 +9,18 @@ import (
 
 // PublicRoutes are routes that don't require authentication
 var PublicRoutes = []string{
-	"/",               // Landing page (will check auth status)
-	"/auth/login",     // Login endpoint
-	"/auth/status",    // Auth status check
-	"/health",         // Health index
-	"/health/live",    // Liveness probe
-	"/health/ready",   // Readiness probe
-	"/health/startup", // Startup probe
-	"/ready",          // Legacy readiness check
-	"/metrics",        // Prometheus metrics
-	"/api/v1/buckets", // S3-compatible API (has its own HMAC auth)
+	"/",                 // Landing page (will check auth status)
+	"/auth/login",       // Login endpoint
+	"/auth/status",      // Auth status check
+	"/health",           // Health index
+	"/health/live",      // Liveness probe
+	"/health/ready",     // Readiness probe
+	"/health/startup",   // Startup probe
+	"/ready",            // Legacy readiness check
+	"/metrics",          // Prometheus metrics
+	"/favicon.ico",      // Browser tab icon, shown before login
+	"/icon-192x192.png", // Logo mark on the login page
+	"/api/v1/buckets",   // S3-compatible API (has its own HMAC auth)
 }
 
 // StaticPrefixes are static asset prefixes that don't require authentication

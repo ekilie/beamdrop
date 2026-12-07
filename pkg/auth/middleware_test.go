@@ -23,6 +23,8 @@ func TestIsPublicRoute_ExactMatch(t *testing.T) {
 		"/ready",
 		"/metrics",
 		"/api/v1/buckets",
+		"/favicon.ico",
+		"/icon-192x192.png",
 	}
 	for _, path := range publicPaths {
 		if !m.IsPublicRoute(path) {

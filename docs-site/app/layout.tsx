@@ -1,7 +1,7 @@
 import { IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Provider } from '@/components/provider';
-import { appName, siteUrl } from '@/lib/shared';
+import { appName, siteDescription, siteName, siteUrl } from '@/lib/shared';
 import './global.css';
 
 const sans = IBM_Plex_Sans({
@@ -19,11 +19,52 @@ const mono = IBM_Plex_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: `${appName} Docs`,
-    template: `%s | ${appName} Docs`,
+    default: siteName,
+    template: `%s | ${siteName}`,
   },
-  description:
-    'Documentation for Beamdrop, a self-hosted file server with a web UI, an S3-style REST API and an MCP server.',
+  description: siteDescription,
+  applicationName: siteName,
+  keywords: [
+    'Beamdrop',
+    'self-hosted file server',
+    'file sharing',
+    'S3-compatible API',
+    'object storage',
+    'MCP server',
+    'Model Context Protocol',
+    'Go',
+    'documentation',
+  ],
+  authors: [{ name: appName, url: 'https://beamdrop.cloud' }],
+  creator: appName,
+  publisher: appName,
+  robots: { index: true, follow: true },
+  icons: {
+    icon: [
+      { url: '/favicon.ico', sizes: '32x32' },
+      { url: '/icon-192x192.png', type: 'image/png', sizes: '192x192' },
+    ],
+    apple: { url: '/apple-touch-icon.png', sizes: '180x180' },
+  },
+  // Pages set their own Open Graph and Twitter tags; these cover anything that doesn't.
+  openGraph: {
+    type: 'website',
+    siteName,
+    locale: 'en_US',
+    url: '/',
+    images: [{ url: '/og/docs/image.png', width: 1200, height: 630, alt: siteName }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    images: ['/og/docs/image.png'],
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
+    { media: '(prefers-color-scheme: dark)', color: '#0a0a0a' },
+  ],
 };
 
 export default function Layout({ children }: LayoutProps<'/'>) {

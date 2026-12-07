@@ -1,0 +1,31 @@
+# Cloudflare Pages response headers, copied to out/_headers by the build.
+# https://developers.cloudflare.com/pages/configuration/headers/
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+# Hashed build assets never change.
+/_next/static/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Plain-text and Markdown copies of the docs for LLM tools.
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+/llms-full.txt
+  Content-Type: text/plain; charset=utf-8
+/llms.mdx/*
+  Content-Type: text/plain; charset=utf-8
+
+# The static search index has no file extension.
+/api/search
+  Content-Type: application/json; charset=utf-8
+
+/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+
+# Open Graph images change only when a page's title or description does.
+/og/*
+  Cache-Control: public, max-age=86400

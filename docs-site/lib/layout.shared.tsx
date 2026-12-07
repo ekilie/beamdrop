@@ -6,20 +6,16 @@ export function baseOptions(): BaseLayoutProps {
     nav: {
       title: (
         <span className="inline-flex items-center gap-2 font-semibold">
-          <svg
+          {/* The Beamdrop icon, same file as the favicon and beamdrop.cloud. */}
+          {/* eslint-disable-next-line @next/next/no-img-element -- static export, no image optimiser */}
+          <img
+            src="/icon-192x192.png"
+            alt=""
             aria-hidden
-            viewBox="0 0 24 24"
-            className="size-5 text-fd-primary"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M12 3v12" />
-            <path d="m7 10 5 5 5-5" />
-            <path d="M4 19h16" />
-          </svg>
+            width={24}
+            height={24}
+            className="size-6 rounded-[22%]"
+          />
           {appName}
         </span>
       ),

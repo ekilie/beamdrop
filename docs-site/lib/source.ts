@@ -1,5 +1,5 @@
 import { llms, loader } from 'fumadocs-core/source';
-import { docsRoute } from './shared';
+import { absoluteUrl, docsRoute, siteDescription, siteName } from './shared';
 import { defineDocs } from 'fumadocs-mdx/macro';
 import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
 
@@ -21,9 +21,22 @@ export const source = loader({
 });
 
 export const docsLlms = llms(source, {
-  renderPage: async (page) => `# ${page.data.title} (${page.url})
+  // The page tree root takes its name from the root meta.json ("Beamdrop") and has no
+  // description; give the index a proper heading and summary instead.
+  renderName: (item) =>
+    isRoot(item) ? siteName : typeof item.name === 'string' ? item.name : '',
+  renderDescription: (item) => {
+    if (isRoot(item)) return siteDescription;
+    return typeof item.description === 'string' ? item.description : '';
+  },
+  renderPage: async (page) => `# ${page.data.title} (${absoluteUrl(page.url)})
 
 ${await page.data.getText('processed')}`,
-  // link to the files under `/llms.mdx`
-  renderUrl: (item) => (/^\/.*\.(md|txt)$/.test(item.url) ? `/llms.mdx${item.url}` : item.url),
+  // link to the files under `/llms.mdx`, with absolute URLs so the index works when fetched on its own
+  renderUrl: (item) =>
+    absoluteUrl(item.url.endsWith('.md') ? `/llms.mdx${item.url}` : item.url),
 });
+
+function isRoot(item: { type?: string }) {
+  return item.type === undefined || item.type === 'root';
+}

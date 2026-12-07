@@ -423,7 +423,7 @@ function LangTabs({ lang, onChange }: { lang: Lang; onChange: (l: Lang) => void 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <h4 className="eyebrow">{label}</h4>
+      <h4 className="text-sm font-semibold text-foreground">{label}</h4>
       {children}
     </div>
   );
@@ -757,7 +757,7 @@ export default function ApiDocsPage() {
             <CodeBlock code={signingExample(baseUrl, lang)} label="Signing example" toolbar={<LangTabs lang={lang} onChange={setLang} />} />
             <div className="space-y-2">
               <Callout tone="warning">
-                The timestamp must be within <span className="font-mono">15 minutes</span> of the server's clock, in UTC
+                The timestamp must be within <span className="tabular-nums">15 minutes</span> of the server's clock, in UTC
                 (RFC 3339, e.g. <code className={inlineCode}>2026-05-14T10:00:00Z</code>).
               </Callout>
               <Callout tone="info">

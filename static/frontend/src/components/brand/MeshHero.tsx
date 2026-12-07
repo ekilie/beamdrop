@@ -79,7 +79,7 @@ export function CaptionCarousel({
             onClick={() => setIndex(i)}
             aria-label={`Show highlight ${i + 1} of ${captions.length}`}
             aria-current={i === index}
-            className="group -my-2 py-2 focus-visible:outline-white"
+            className="group -my-3 px-1 py-3 focus-visible:outline-white"
           >
             <span
               className={cn(

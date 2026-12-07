@@ -161,7 +161,7 @@ export function MoveDialog({
           <DialogHeader>
             <DialogTitle>{mode === "move" ? "Move to…" : "Make a copy in…"}</DialogTitle>
             <DialogDescription className="truncate">
-              {mode === "move" ? "Moving" : "Copying"} <span className="font-mono text-foreground">{subject}</span>{" "}
+              {mode === "move" ? "Moving" : "Copying"} <span className="font-medium text-foreground">{subject}</span>{" "}
               from <span className="font-mono text-foreground">{displayPath(currentPath)}</span>
             </DialogDescription>
           </DialogHeader>

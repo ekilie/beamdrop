@@ -56,7 +56,7 @@ function LinkField({ id, label, value, extra }: { id: string; label: string; val
           value={value}
           readOnly
           onFocus={(e) => e.currentTarget.select()}
-          className="font-mono text-[13px]"
+          className="font-mono text-xs"
         />
         <CopyConfirmButton value={value} label={`Copy ${label.toLowerCase()}`} iconOnly size="icon" />
         {extra}
@@ -162,7 +162,7 @@ export function ShareLinkDialog({
           ) : (
             <DialogDescription className="flex min-w-0 items-center gap-1.5">
               <TargetIcon size={14} className="shrink-0" />
-              <span className="truncate font-mono text-[13px] text-foreground" title={fileName}>
+              <span className="truncate text-sm font-medium text-foreground" title={fileName}>
                 {fileName}
               </span>
             </DialogDescription>

@@ -103,7 +103,7 @@ function SortHead({
         type="button"
         onClick={() => onSort(field)}
         className={cn(
-          "group/sort -mx-1 inline-flex h-7 items-center gap-1 rounded-sm px-1 uppercase tracking-[inherit] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "group/sort -mx-1 inline-flex h-7 items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           active && "text-foreground",
         )}
       >
@@ -275,7 +275,7 @@ const FileTable: React.FC<FileTableProps> = ({
                         )}
                       </div>
                       {/* Size/date collapse under the name on narrow screens */}
-                      <p className="mt-0.5 pl-11 font-mono text-2xs text-muted-foreground md:hidden">
+                      <p className="mt-0.5 truncate pl-11 text-xs tabular-nums text-muted-foreground md:hidden">
                         {file.isDir ? "Folder" : file.size} · {formatModTime(file.modTime)}
                       </p>
                     </TableCell>

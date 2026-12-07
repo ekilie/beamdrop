@@ -468,7 +468,7 @@ export function FilePreview({
             </div>
             <div className="min-w-0 flex-1">
               <SheetTitle
-                className="truncate font-mono text-sm font-medium tracking-normal"
+                className="truncate text-base font-semibold"
                 title={filePath}
               >
                 {fileName}
@@ -595,7 +595,7 @@ export function FilePreview({
             </div>
 
             <section className="border-t px-4 py-4" aria-labelledby="file-details-heading">
-              <h3 id="file-details-heading" className="eyebrow mb-2.5">
+              <h3 id="file-details-heading" className="text-sm font-semibold text-foreground mb-2.5">
                 Details
               </h3>
               <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
@@ -978,7 +978,7 @@ function TextFilePreview({
 
   const lines = content ? content.split("\n").length : 0;
   const preClass = cn(
-    "editor-pre font-mono text-[13px] leading-[1.65] text-foreground",
+    "editor-pre font-mono text-xs leading-[1.65] text-foreground",
     wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
   );
 

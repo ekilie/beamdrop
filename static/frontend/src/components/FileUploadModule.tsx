@@ -341,7 +341,7 @@ export const FileUploadModule = ({
       {uploadFiles.length > 0 && (
         <section className="space-y-2" aria-label="Upload queue">
           <div className="flex items-center justify-between gap-2">
-            <h4 className="eyebrow">
+            <h4 className="text-sm font-semibold text-foreground">
               Queue <span className="tabular-nums">· {uploadFiles.length}</span>
             </h4>
             <div className="flex gap-1">

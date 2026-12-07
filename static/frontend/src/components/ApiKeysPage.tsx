@@ -304,7 +304,7 @@ export function ApiKeysPage() {
                 <section>
                   <SectionLabel>Access key ID</SectionLabel>
                   <div className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-[13px]">
+                    <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-xs">
                       {selected.accessKeyId}
                     </code>
                     <CopyConfirmButton value={selected.accessKeyId} label="Copy access key ID" iconOnly size="icon" />

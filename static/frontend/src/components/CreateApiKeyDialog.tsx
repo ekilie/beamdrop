@@ -66,7 +66,7 @@ function CredentialField({
       <p className="text-sm font-medium text-foreground">{label}</p>
       <div className="flex items-center gap-2">
         <code
-          className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-[13px]"
+          className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-xs"
           aria-label={label}
         >
           {masked ? "•".repeat(Math.min(value.length, 40)) : value}

@@ -262,7 +262,7 @@ export default function ShareAccess() {
         <span>
           Too many attempts.{" "}
           <span aria-hidden="true">
-            Try again in <span className="font-mono">{remaining}</span>{" "}
+            Try again in <span className="tabular-nums">{remaining}</span>{" "}
             {remaining === 1 ? "second" : "seconds"}.
           </span>
           <span className="sr-only">{error}</span>
@@ -280,7 +280,7 @@ export default function ShareAccess() {
     body = (
       <div className="flex items-center gap-3 p-6" role="status">
         <LoaderCircle size={18} className="animate-spin text-primary" />
-        <span className="font-mono text-xs text-muted-foreground">Opening link…</span>
+        <span className="text-sm text-muted-foreground">Opening link…</span>
       </div>
     );
   } else if (error && !requiresPassword) {
@@ -294,7 +294,7 @@ export default function ShareAccess() {
           {rateLimited && locked ? (
             <>
               Too many requests. Try again in{" "}
-              <span className="font-mono">{pluralSeconds(remaining)}</span>.
+              <span className="tabular-nums">{pluralSeconds(remaining)}</span>.
             </>
           ) : (
             error
@@ -358,7 +358,7 @@ export default function ShareAccess() {
                 </>
               ) : locked ? (
                 <span>
-                  Try again in <span className="font-mono">{remaining}s</span>
+                  Try again in <span className="tabular-nums">{remaining}s</span>
                 </span>
               ) : (
                 <>
@@ -404,7 +404,7 @@ export default function ShareAccess() {
             icon={<Folder className="size-5" strokeWidth={1.75} />}
             tileClass="bg-primary-soft text-primary"
             name={baseName(fileInfo.path)}
-            meta={`folder · ${count} item${count === 1 ? "" : "s"}`}
+            meta={`Folder · ${count} item${count === 1 ? "" : "s"}`}
           />
           {count > 0 && (
             <DownloadButton
@@ -459,7 +459,7 @@ export default function ShareAccess() {
                             </span>
                           </div>
                           <p className="mt-0.5 pl-[1.625rem] font-mono text-2xs text-muted-foreground sm:hidden">
-                            {file.isDir ? "folder" : file.size} · {file.modTime}
+                            {file.isDir ? "Folder" : file.size} · {file.modTime}
                           </p>
                         </TableCell>
                         <TableCell className="hidden text-right font-mono text-xs text-muted-foreground sm:table-cell">
@@ -508,8 +508,7 @@ export default function ShareAccess() {
     <div className="min-h-dvh bg-background p-3 lg:p-4">
       <MeshPanel glyphs={SHARE_GLYPHS} className="h-44 sm:h-56">
         <div className="flex items-start justify-between gap-4 p-5 sm:p-7">
-          <Logo tone="light" markClassName="size-6" wordmarkClassName="text-base text-white" />
-          <span className="font-mono text-2xs tracking-wide text-white/75">shared link</span>
+          <Logo tone="light" markClassName="size-6" wordmarkClassName="text-[1rem] text-white" />
         </div>
       </MeshPanel>
 
@@ -522,7 +521,7 @@ export default function ShareAccess() {
         <div className="overflow-hidden rounded-lg border border-border bg-card shadow-float animate-rise-in">
           {body}
         </div>
-        <p className="mt-5 text-center font-mono text-2xs text-muted-foreground">
+        <p className="mt-5 text-center text-xs text-muted-foreground">
           Shared from a self-hosted{" "}
           <a
             href="https://github.com/ekilie/beamdrop"
@@ -639,7 +638,7 @@ function SharePreview({
     return (
       <div className="flex items-center gap-3 border-t border-border bg-sunken px-6 py-10" role="status">
         <LoaderCircle size={16} className="animate-spin text-primary" />
-        <span className="font-mono text-xs text-muted-foreground">Loading preview…</span>
+        <span className="text-sm text-muted-foreground">Loading preview…</span>
       </div>
     );
   }
@@ -704,10 +703,10 @@ function ItemHeader({
         {icon}
       </span>
       <div className="min-w-0">
-        <p className="truncate font-mono text-sm font-medium text-foreground" title={name}>
+        <p className="truncate text-sm font-medium text-foreground" title={name}>
           {name}
         </p>
-        <p className="truncate font-mono text-2xs text-muted-foreground">{meta}</p>
+        <p className="truncate text-xs tabular-nums text-muted-foreground">{meta}</p>
       </div>
     </div>
   );

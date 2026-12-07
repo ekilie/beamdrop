@@ -57,14 +57,14 @@ export const InlineToast: FC<InlineCopyToastProps> = ({
               transition={{ type: 'spring', bounce: 0, duration: 0.3 }}
               className="flex w-full min-w-0 items-center justify-between gap-3"
             >
-              <code className="truncate font-mono text-[13px] text-foreground">
+              <code className="truncate font-mono text-xs text-foreground">
                 {code}
               </code>
 
               <button
                 type="button"
                 onClick={handleCopy}
-                className="inline-flex h-8 shrink-0 items-center rounded-md border border-border-strong bg-card px-3 text-[13px] font-medium text-foreground shadow-subtle transition-colors duration-150 hover:bg-accent active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sunken"
+                className="inline-flex h-8 shrink-0 items-center rounded-md border border-border-strong bg-card px-3 text-xs font-medium text-foreground shadow-subtle transition-colors duration-150 hover:bg-accent active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sunken"
               >
                 Copy
               </button>

@@ -22,12 +22,11 @@ const NotFound = () => {
           className="mx-auto mb-10 inline-flex items-center gap-2 rounded-md"
         >
           <LogoMark className="size-6" />
-          <span className="font-display text-base font-semibold tracking-[-0.035em] text-foreground">
+          <span className="font-display text-[1rem] font-semibold tracking-[-0.035em] text-foreground">
             beamdrop
           </span>
         </Link>
 
-        <p className="eyebrow mb-3">Error 404</p>
         <h1 className="text-4xl font-semibold text-foreground sm:text-5xl">
           Nothing beamed here
         </h1>

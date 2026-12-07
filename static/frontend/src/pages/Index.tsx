@@ -854,7 +854,7 @@ const Index = () => {
             </AlertDialogDescription>
           </AlertDialogHeader>
           {deleteTarget && deleteTarget.length > 1 && (
-            <ul className="scrollbar-thin max-h-32 overflow-y-auto rounded-md border border-border bg-sunken px-3 py-2 font-mono text-xs text-muted-foreground">
+            <ul className="scrollbar-thin max-h-32 overflow-y-auto rounded-md border border-border bg-sunken px-3 py-2 text-sm text-muted-foreground">
               {deleteTarget.map((n) => (
                 <li key={n} className="truncate">
                   {n}

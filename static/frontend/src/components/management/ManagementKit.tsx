@@ -236,7 +236,7 @@ export function DetailRow({ label, children, mono = false }: { label: string; ch
   return (
     <div className="flex items-start justify-between gap-4 px-3 py-2.5">
       <dt className="eyebrow shrink-0 pt-0.5">{label}</dt>
-      <dd className={cn("min-w-0 text-right text-sm text-foreground", mono && "break-all font-mono text-[13px]")}>
+      <dd className={cn("min-w-0 text-right text-sm text-foreground", mono && "break-all font-mono text-xs")}>
         {children}
       </dd>
     </div>

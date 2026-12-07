@@ -166,7 +166,7 @@ function StatTile({
           {value}
         </p>
       )}
-      <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
+      <p className="mt-1 text-xs tabular-nums text-muted-foreground">
         {delta === null ? (
           <span>No change data yet</span>
         ) : (
@@ -357,7 +357,7 @@ function LineChart({ title, description, times, series, domain, format, emptyHin
                   y={y(v)}
                   dy="0.32em"
                   textAnchor="end"
-                  className="fill-muted-foreground font-mono text-[11px] tabular-nums"
+                  className="fill-muted-foreground font-mono text-2xs tabular-nums"
                 >
                   {format(v)}
                 </text>
@@ -369,7 +369,7 @@ function LineChart({ title, description, times, series, domain, format, emptyHin
                 x={i === 2 ? PAD.left + plotW : x(t)}
                 y={CHART_H - 6}
                 textAnchor={i === 0 ? "start" : i === 1 ? "middle" : "end"}
-                className="fill-muted-foreground font-mono text-[11px] tabular-nums"
+                className="fill-muted-foreground font-mono text-2xs tabular-nums"
               >
                 {i === 2 ? "now" : formatClock(t)}
               </text>

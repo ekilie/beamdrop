@@ -27,7 +27,7 @@ function Section({
       className="grid gap-4 border-t border-border py-8 first:border-t-0 first:pt-0 md:grid-cols-[200px_1fr] md:gap-10"
     >
       <div>
-        <h2 id={id} className="eyebrow">
+        <h2 id={id} className="text-sm font-semibold text-foreground">
           {title}
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">{description}</p>

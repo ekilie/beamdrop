@@ -104,7 +104,7 @@ export function RenameDialog({
           <DialogHeader>
             <DialogTitle>Rename</DialogTitle>
             <DialogDescription className="truncate">
-              Renaming <span className="font-mono text-foreground">{fileName}</span>
+              Renaming <span className="font-medium text-foreground">{fileName}</span>
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2 py-5">

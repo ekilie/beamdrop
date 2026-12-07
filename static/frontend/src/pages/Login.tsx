@@ -4,7 +4,7 @@ import { ArrowRight } from "@/components/animate-ui/icons/arrow-right";
 import { CircleAlert } from "@/components/animate-ui/icons/circle-alert";
 import { LoaderCircle } from "@/components/animate-ui/icons/loader-circle";
 import { Button } from "@/components/ui/button";
-import { Logo, LogoMark } from "@/components/brand/Logo";
+import { Logo } from "@/components/brand/Logo";
 import { MeshPanel, CaptionCarousel } from "@/components/brand/MeshHero";
 import { LOGIN_GLYPHS } from "@/components/brand/FloatingFileGlyphs";
 import { PasswordField, useCooldown, pluralSeconds } from "@/components/brand/PasswordField";
@@ -72,14 +72,7 @@ const Login = () => {
         glyphs={LOGIN_GLYPHS}
         className="h-40 sm:h-52 lg:sticky lg:top-4 lg:h-[calc(100dvh-2rem)] lg:min-h-[560px]"
       >
-        <div className="flex h-full flex-col justify-between p-5 sm:p-7 lg:p-9">
-          <div className="hidden items-center justify-between gap-4 font-mono text-2xs text-white/75 sm:flex">
-            <span className="flex items-center gap-2">
-              <LogoMark tone="light" className="size-5" />
-              <span className="lowercase tracking-wide">self-hosted file server</span>
-            </span>
-            <span className="hidden tracking-wide sm:inline">lan · s3 · links</span>
-          </div>
+        <div className="flex h-full flex-col justify-end p-5 sm:p-7 lg:p-9">
           <CaptionCarousel captions={CAPTIONS} className="hidden lg:flex" />
         </div>
       </MeshPanel>
@@ -87,7 +80,7 @@ const Login = () => {
       {/* Form */}
       <main className="flex items-center justify-center px-3 py-10 sm:px-6 lg:py-6">
         <div className="w-full max-w-[22rem] animate-rise-in">
-          <Logo markClassName="size-8" wordmarkClassName="text-xl" />
+          <Logo markClassName="size-8" wordmarkClassName="text-[1.3125rem]" />
 
           <h1 className="mt-10 font-display text-3xl font-semibold tracking-[-0.03em] text-foreground">
             Sign in to your drop
@@ -121,7 +114,7 @@ const Login = () => {
                   <span>
                     Too many attempts.{" "}
                     <span aria-hidden="true">
-                      Try again in <span className="font-mono">{remaining}</span>{" "}
+                      Try again in <span className="tabular-nums">{remaining}</span>{" "}
                       {remaining === 1 ? "second" : "seconds"}.
                     </span>
                     <span className="sr-only">Try again in {pluralSeconds(visibleError.seconds)}.</span>
@@ -141,7 +134,7 @@ const Login = () => {
                   </>
                 ) : locked ? (
                   <span>
-                    Try again in <span className="font-mono">{remaining}s</span>
+                    Try again in <span className="tabular-nums">{remaining}s</span>
                   </span>
                 ) : (
                   <>

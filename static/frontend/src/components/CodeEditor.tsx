@@ -293,7 +293,7 @@ export function CodeEditor({
           placeholder="untitled.txt"
           spellCheck={false}
           autoComplete="off"
-          className="h-8 min-w-0 max-w-xs flex-1 font-mono text-[13px]"
+          className="h-8 min-w-0 max-w-xs flex-1 font-mono text-xs"
         />
         {isCode && (
           <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">

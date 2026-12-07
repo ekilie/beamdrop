@@ -452,7 +452,7 @@ export function WebhooksPage() {
                 <section>
                   <SectionLabel>Endpoint URL</SectionLabel>
                   <div className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-[13px]">
+                    <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-xs">
                       {selected.targetUrl}
                     </code>
                     <CopyConfirmButton value={selected.targetUrl} label="Copy endpoint URL" iconOnly size="icon" />
@@ -482,7 +482,7 @@ export function WebhooksPage() {
                     </DetailRow>
                     <DetailRow label="Signing secret">
                       <span className="flex items-center justify-end gap-2">
-                        <span className="font-mono text-[13px] text-muted-foreground" aria-label="Hidden">
+                        <span className="font-mono text-xs text-muted-foreground" aria-label="Hidden">
                           ••••••••••••
                         </span>
                         <Button variant="ghost" size="sm" onClick={() => setToRotate(selected)}>
@@ -648,7 +648,7 @@ export function WebhooksPage() {
           </WarningCallout>
           {rotatedSecret && (
             <div className="flex items-center gap-2">
-              <code className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-[13px]">
+              <code className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-xs">
                 {rotatedSecret}
               </code>
               <CopyConfirmButton value={rotatedSecret} label="Copy secret" iconOnly size="icon" />

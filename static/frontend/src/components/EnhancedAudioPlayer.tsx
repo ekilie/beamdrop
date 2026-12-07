@@ -428,7 +428,7 @@ export function EnhancedAudioPlayer({
           <Music className="size-5" strokeWidth={1.75} />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-mono text-sm text-foreground" title={fileName}>
+          <p className="truncate text-sm font-medium text-foreground" title={fileName}>
             {fileName}
           </p>
           <p className="eyebrow">{c.isPlaying ? "Playing" : "Audio"}</p>

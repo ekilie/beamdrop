@@ -130,7 +130,7 @@ function LogDetail({ entry, onClose }: { entry: LogEntry | null; onClose: () => 
 
             <div className="flex-1 space-y-5 px-5 py-4">
               <section className="space-y-1.5">
-                <h3 className="eyebrow">Message</h3>
+                <h3 className="text-sm font-semibold text-foreground">Message</h3>
                 <p className="whitespace-pre-wrap break-words rounded-md bg-sunken p-3 font-mono text-sm text-foreground">
                   {entry.msg || "(empty)"}
                 </p>
@@ -169,7 +169,7 @@ function LogDetail({ entry, onClose }: { entry: LogEntry | null; onClose: () => 
 
               <section className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="eyebrow">Raw JSON</h3>
+                  <h3 className="text-sm font-semibold text-foreground">Raw JSON</h3>
                   <CopyConfirmButton value={json} label="Copy JSON" variant="ghost" size="sm" />
                 </div>
                 <pre className="scrollbar-thin max-h-96 overflow-auto rounded-md bg-sunken p-3 font-mono text-xs leading-5 text-foreground">

@@ -319,7 +319,7 @@ export function SharesManagementPage() {
                       value={shareUrl(selected.token)}
                       aria-label="Share link"
                       onFocus={(e) => e.currentTarget.select()}
-                      className="font-mono text-[13px]"
+                      className="font-mono text-xs"
                     />
                     <CopyConfirmButton value={shareUrl(selected.token)} label="Copy link" iconOnly size="icon" />
                     <AnimateIcon animateOnHover asChild>
@@ -347,7 +347,7 @@ export function SharesManagementPage() {
                       value={downloadUrl(selected.token)}
                       aria-label="Direct download link"
                       onFocus={(e) => e.currentTarget.select()}
-                      className="font-mono text-[13px]"
+                      className="font-mono text-xs"
                     />
                     <CopyConfirmButton
                       value={downloadUrl(selected.token)}
@@ -420,7 +420,7 @@ export function SharesManagementPage() {
             <>
               <DialogHeader>
                 <DialogTitle>QR code</DialogTitle>
-                <DialogDescription className="truncate font-mono text-xs" title={qrFor.path}>
+                <DialogDescription className="truncate" title={qrFor.path}>
                   {baseName(qrFor.path)}
                 </DialogDescription>
               </DialogHeader>

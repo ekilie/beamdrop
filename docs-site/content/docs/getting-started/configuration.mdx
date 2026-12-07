@@ -1,0 +1,260 @@
+---
+title: Configuration
+description: Every command-line flag and environment variable Beamdrop reads, with defaults taken from the source.
+---
+
+Beamdrop is configured entirely with command-line flags. Every flag except `-h` and `-v` also has a `BEAMDROP_*` environment variable. There is no configuration file.
+
+## Precedence
+
+1. A flag passed on the command line always wins.
+2. Otherwise, if the matching environment variable is set and non-empty, its value is used.
+3. Otherwise the built-in default applies.
+
+Flags use Go's `flag` syntax: `-name value`, `-name=value`, or `--name=value`. Boolean flags are turned on with `-name` alone and off with `-name=false`.
+
+```bash
+beamdrop -dir /srv/files -port 8080 -p 'secret' -max-storage 50GB
+```
+
+```bash
+BEAMDROP_DIR=/srv/files BEAMDROP_PORT=8080 BEAMDROP_PASSWORD='secret' beamdrop
+```
+
+## Server
+
+<TypeTable
+  type={{
+    '-dir': {
+      type: 'string',
+      description: 'Directory to serve. Web UI files, S3 buckets (in buckets/) and internal state (in .beamdrop/) all live here. Env: BEAMDROP_DIR.',
+      default: '.',
+    },
+    '-port': {
+      type: 'int',
+      description: 'Port to listen on. When unset, or when the requested port is already in use, Beamdrop uses the first free port from: 7777, 8080, 8888, 9000, 9999, 3000, 4000, 5000, 6000, 8000, 2020, 3030, 4040, 5050, 6060, 7070, 8181, 8443, 9090, 9191. Env: BEAMDROP_PORT.',
+      default: 'auto (first free, starting at 7777)',
+    },
+    '-tls-cert': {
+      type: 'string',
+      description: 'Path to a TLS certificate file. HTTPS is served only when both -tls-cert and -tls-key are set; the server exits if either file is missing. Env: BEAMDROP_TLS_CERT.',
+      default: 'none',
+    },
+    '-tls-key': {
+      type: 'string',
+      description: 'Path to the TLS private key file. Env: BEAMDROP_TLS_KEY.',
+      default: 'none',
+    },
+    '-shutdown-timeout': {
+      type: 'duration',
+      description: 'How long to wait for in-flight requests on SIGINT or SIGTERM before forcing shutdown. Go duration syntax, for example 30s or 2m. Env: BEAMDROP_SHUTDOWN_TIMEOUT.',
+      default: '30s',
+    },
+    '-qr': {
+      type: 'bool',
+      description: 'Print the server URL as a QR code in the terminal at startup. Env: BEAMDROP_QR.',
+      default: 'false',
+    },
+  }}
+/>
+
+If `-port` is given but the port is taken, Beamdrop logs an error and falls back to the auto-detected port rather than exiting. Check the `Server started at` line for the port actually used.
+
+## Authentication
+
+<TypeTable
+  type={{
+    '-p': {
+      type: 'string',
+      description: 'Password for the web UI. When set, every non-public route requires a session token from /auth/login. Empty disables web UI authentication. Env: BEAMDROP_PASSWORD.',
+      default: 'none (UI open)',
+    },
+    '-jwt-secret': {
+      type: 'string',
+      description: 'Key used to sign session tokens and to encrypt API key and webhook secrets at rest. Must be at least 32 bytes. When empty, the key is read from <dir>/.beamdrop/jwt_secret, or generated and written there. Env: BEAMDROP_JWT_SECRET.',
+      default: 'auto-generated and persisted',
+    },
+    '-api-auth': {
+      type: 'bool',
+      description: 'Require API key HMAC signatures on /api/v1/buckets, /api/v1/presign, /api/v1/webhooks and POST /api/mcp. Turn off with -api-auth=false. Env: BEAMDROP_API_AUTH.',
+      default: 'true',
+    },
+  }}
+/>
+
+<Callout type="warn" title="Changing the JWT secret">
+  The same key encrypts API key secrets in the database. If you switch from an auto-generated secret to a different `-jwt-secret`, or delete `.beamdrop/jwt_secret`, existing sessions are invalidated and previously stored API key secrets can no longer be decrypted. Pick the value once.
+</Callout>
+
+See [Password protection](/guides/password-protection) and [API authentication](/api/authentication).
+
+## Storage and uploads
+
+<TypeTable
+  type={{
+    '-db-path': {
+      type: 'string',
+      description: 'SQLite database location. A path ending in a separator, or an existing directory, gets beamdrop.db appended. Parent directories are created. Env: BEAMDROP_DB_PATH.',
+      default: '<dir>/.beamdrop/beamdrop.db',
+    },
+    '-max-storage': {
+      type: 'string',
+      description: 'Total storage quota for the shared directory. Accepts raw bytes or a number with B, KB, MB, GB or TB (binary multiples, case-insensitive, decimals allowed). Writes that would exceed it are rejected. Startup fails if the value is larger than the disk. 0 means unlimited. Env: BEAMDROP_MAX_STORAGE.',
+      default: '0',
+    },
+    '-max-upload-size': {
+      type: 'string',
+      description: 'Largest request body accepted by the web UI upload endpoint (/upload). Same size syntax as -max-storage. 0 uses the built-in default of 5000 MiB. Env: BEAMDROP_MAX_UPLOAD_SIZE.',
+      default: '0 (5000 MiB)',
+    },
+  }}
+/>
+
+Size values use powers of 1024: `1KB` is 1024 bytes, `1GB` is 1073741824 bytes. `500MB`, `1.5GB`, `10gb` and `1073741824` are all valid. An unparseable value stops startup with an error.
+
+## Network and security
+
+<TypeTable
+  type={{
+    '-allowed-origins': {
+      type: 'string',
+      description: 'Comma-separated list of origins allowed for cross-origin requests and for the /ws/stats WebSocket. Empty disables CORS. Env: BEAMDROP_ALLOWED_ORIGINS.',
+      default: 'none (CORS off)',
+    },
+    '-rate-limit': {
+      type: 'int',
+      description: 'Requests per minute per client IP. Requests to /auth/login are limited to 1/20 of this, and uploads (POST or PUT /upload, PUT on /api/v1/buckets/...) to 1/10, each with a minimum of 1. 0 disables rate limiting. Env: BEAMDROP_RATE_LIMIT.',
+      default: '100',
+    },
+    '-trusted-proxies': {
+      type: 'string',
+      description: 'Comma-separated IPs or CIDRs of reverse proxies. When the direct peer is in this list, the client IP used for per-IP rate limiting is taken from X-Forwarded-For or X-Real-IP. Empty trusts the direct connection only. Env: BEAMDROP_TRUSTED_PROXIES.',
+      default: 'none',
+    },
+    '-disable-csp': {
+      type: 'bool',
+      description: 'Do not send the Content-Security-Policy header. Intended for deployments behind a CDN or proxy such as Cloudflare whose injected content conflicts with the policy. Env: BEAMDROP_DISABLE_CSP.',
+      default: 'false',
+    },
+    '-disable-csrf': {
+      type: 'bool',
+      description: 'Skip CSRF token validation for cookie-authenticated requests. Intended for proxies that rewrite cookies. Env: BEAMDROP_DISABLE_CSRF.',
+      default: 'false',
+    },
+  }}
+/>
+
+When TLS is enabled Beamdrop also sends `Strict-Transport-Security`. See [Security](/operations/security) for the full header and hardening list.
+
+## Logging and dashboard
+
+<TypeTable
+  type={{
+    '-log-level': {
+      type: 'string',
+      description: 'One of debug, info, warn, error. The terminal gets colored text; a JSON log is written to <dir>/.beamdrop/beamdrop.log and shown on the Logs page. Env: BEAMDROP_LOG_LEVEL.',
+      default: 'info',
+    },
+    '-disable-system-stats': {
+      type: 'bool',
+      description: 'Hide server disk, memory and CPU figures from /stats, /ws/stats and the Usage page. Env: BEAMDROP_DISABLE_SYSTEM_STATS.',
+      default: 'false',
+    },
+  }}
+/>
+
+## Informational flags
+
+<TypeTable
+  type={{
+    '-h': {
+      type: 'bool',
+      description: 'Print the help text and exit.',
+    },
+    '-v': {
+      type: 'bool',
+      description: 'Print the version and exit.',
+    },
+  }}
+/>
+
+Beamdrop takes no positional arguments. If any are given it prints the help text and exits without starting.
+
+## Environment variable reference
+
+| Variable | Flag | Value format |
+| --- | --- | --- |
+| `BEAMDROP_DIR` | `-dir` | path |
+| `BEAMDROP_PORT` | `-port` | integer |
+| `BEAMDROP_PASSWORD` | `-p` | string |
+| `BEAMDROP_JWT_SECRET` | `-jwt-secret` | string, at least 32 bytes |
+| `BEAMDROP_API_AUTH` | `-api-auth` | boolean |
+| `BEAMDROP_DB_PATH` | `-db-path` | path |
+| `BEAMDROP_MAX_STORAGE` | `-max-storage` | size |
+| `BEAMDROP_MAX_UPLOAD_SIZE` | `-max-upload-size` | size |
+| `BEAMDROP_TLS_CERT` | `-tls-cert` | path |
+| `BEAMDROP_TLS_KEY` | `-tls-key` | path |
+| `BEAMDROP_ALLOWED_ORIGINS` | `-allowed-origins` | comma-separated origins |
+| `BEAMDROP_RATE_LIMIT` | `-rate-limit` | integer |
+| `BEAMDROP_TRUSTED_PROXIES` | `-trusted-proxies` | comma-separated IPs or CIDRs |
+| `BEAMDROP_DISABLE_CSP` | `-disable-csp` | boolean |
+| `BEAMDROP_DISABLE_CSRF` | `-disable-csrf` | boolean |
+| `BEAMDROP_LOG_LEVEL` | `-log-level` | debug, info, warn, error |
+| `BEAMDROP_DISABLE_SYSTEM_STATS` | `-disable-system-stats` | boolean |
+| `BEAMDROP_SHUTDOWN_TIMEOUT` | `-shutdown-timeout` | Go duration |
+| `BEAMDROP_QR` | `-qr` | boolean |
+
+Parsing rules for environment values:
+
+- **Boolean:** `true` (any case) or `1` means true. Any other non-empty value means false, so `BEAMDROP_API_AUTH=false` or `BEAMDROP_API_AUTH=0` turns API auth off.
+- **Integer and duration:** a value that fails to parse is ignored silently and the default is kept.
+- **Size:** a value that fails to parse stops startup with an error.
+
+<Callout type="info" title="Docker defaults">
+  The official image sets `BEAMDROP_DIR=/data` and `BEAMDROP_PORT=7777`. See [Docker](/operations/docker).
+</Callout>
+
+## Examples
+
+Serve a directory on a fixed port with a password and a 100 GB quota:
+
+```bash
+beamdrop -dir /srv/files -port 7777 -p 'long-random-password' -max-storage 100GB
+```
+
+HTTPS directly from Beamdrop:
+
+```bash
+beamdrop -dir /srv/files -tls-cert /etc/ssl/beamdrop.crt -tls-key /etc/ssl/beamdrop.key
+```
+
+Behind a reverse proxy on the same host, with a fixed JWT secret:
+
+```bash
+# Generate once and keep it; see the warning above about changing it.
+openssl rand -hex 32 > /etc/beamdrop/jwt_secret
+
+beamdrop -dir /srv/files -port 7777 \
+  -p 'long-random-password' \
+  -trusted-proxies 127.0.0.1 \
+  -jwt-secret "$(cat /etc/beamdrop/jwt_secret)"
+```
+
+Local development with verbose logs and no rate limiting:
+
+```bash
+beamdrop -dir . -log-level debug -rate-limit 0
+```
+
+A systemd unit using environment variables:
+
+```ini
+[Service]
+Environment=BEAMDROP_DIR=/srv/files
+Environment=BEAMDROP_PORT=7777
+Environment=BEAMDROP_PASSWORD=long-random-password
+Environment=BEAMDROP_MAX_UPLOAD_SIZE=10GB
+ExecStart=/usr/local/bin/beamdrop
+```
+
+See [Deployment](/operations/deployment) for a complete service setup.

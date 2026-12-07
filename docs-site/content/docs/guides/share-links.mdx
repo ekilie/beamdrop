@@ -1,0 +1,174 @@
+---
+title: Share links
+description: Give anyone access to a file or folder through a public link with an optional password and expiry.
+---
+
+A share link is a random URL that gives access to one file or folder in the shared directory without signing in. Links can have a password and an expiry time, and can be revoked at any time.
+
+Share links work on the web UI file tree (any path under `-dir`). To hand out a time-limited link to an object in an S3 bucket from code, use [presigned URLs](/api/presigned-urls) instead.
+
+## Create a link in the web UI
+
+<Steps>
+<Step>
+
+### Open the share dialog
+
+In **Files**, open the actions menu of a file or folder and choose **Share…**.
+
+</Step>
+<Step>
+
+### Choose options
+
+- **Expires:** Never, In 1 hour, In 24 hours, In 7 days, In 30 days, or Custom (a number of hours).
+- **Password** (optional): recipients must enter it before they can see or download anything.
+
+</Step>
+<Step>
+
+### Copy the link
+
+The dialog shows the **Share link**, the **Direct download** link, the expiry, whether a password is set, and a QR code of the share link that a phone can scan.
+
+</Step>
+</Steps>
+
+The plaintext password is not kept by the UI or the server once the link exists; only a bcrypt hash is stored. If you lose it, revoke the link and create a new one.
+
+## The two URLs
+
+| URL | What it does |
+| --- | --- |
+| `/share/<token>` | Public web page. Asks for the password if needed, previews images, video, audio and PDFs, lists folder contents and offers downloads. |
+| `/api/shares/download/<token>` | Downloads the file directly. A folder is streamed as a ZIP archive. Suitable for `curl` and `wget`. |
+
+The token is 32 hexadecimal characters generated from 16 random bytes.
+
+<Callout type="info" title="Direct download links and the server password">
+  When the server runs with a password (`-p`), `/api/shares/download/<token>` requires a signed-in session and answers `401` otherwise. The `/share/<token>` page works without signing in because it downloads through `/api/shares/access/<token>`. Send the share page link to people outside your server, or use the access endpoint with `mode=download` from scripts (see below).
+</Callout>
+
+## Managing links
+
+The **Shares** screen lists every link with its path, a lock icon if it has a password, the access count and the expiry. From there you can copy the share or download link, show the QR code, open a details panel, or **Revoke** the link. Revoking deletes it; the token stops working immediately.
+
+## Expiry
+
+The expiry is stored as an absolute time when the link is created. Every request checks it, and an expired link answers `404` with `Invalid or expired link`. Expired links are not deleted automatically, so they stay on the Shares screen until you revoke them.
+
+## Access count
+
+The count goes up by one on every successful request to the access or download endpoint, including the metadata request the share page makes when it loads, previews and folder listings. Treat it as a rough activity indicator rather than a download count. There is no limit on the number of accesses or downloads.
+
+## Folders
+
+When the shared path is a folder:
+
+- The share page lists its entries.
+- Each file in the listing can be downloaded on its own.
+- The whole folder can be downloaded as `<name>.zip`, built on the fly.
+
+Requests for entries outside the shared folder are refused.
+
+## Password-protected links
+
+The share page asks for the password and sends it in the `X-Share-Password` header on each request. Scripts can do the same:
+
+```bash
+curl -H "X-Share-Password: hunter2" -OJ \
+  "https://files.example.com/api/shares/access/<token>?mode=download"
+```
+
+The direct download endpoint also accepts the password as a `pwd` query parameter:
+
+```bash
+curl -OJ "https://files.example.com/api/shares/download/<token>?pwd=hunter2"
+```
+
+Prefer the header, since query strings are commonly recorded in browser history and access logs. The access endpoint does not accept `pwd`.
+
+Wrong passwords answer `401` with `Invalid password`. These requests count toward the general per-IP rate limit set by `-rate-limit`.
+
+## HTTP API
+
+All endpoints take and return JSON. Creating, listing and deleting links require a signed-in session when the server has a password; with a cookie session, non-GET requests also need the `X-CSRF-Token` header (the value of the `beamdrop_csrf` cookie). See [Password protection](/guides/password-protection).
+
+### Create
+
+`POST /api/shares`
+
+```json
+{
+  "path": "reports/q3.pdf",
+  "password": "hunter2",
+  "expiresIn": 86400
+}
+```
+
+`path` is relative to the shared directory and is required. `password` and `expiresIn` (seconds) are optional; omit `expiresIn` or send `0` for no expiry.
+
+Response, `201 Created`:
+
+```json
+{
+  "token": "3f2a9c...",
+  "url": "http://files.example.com/share/3f2a9c...",
+  "downloadUrl": "http://files.example.com/api/shares/download/3f2a9c...",
+  "path": "reports/q3.pdf",
+  "expiresAt": "2026-12-08T10:00:00Z",
+  "createdAt": "2026-12-07T10:00:00Z"
+}
+```
+
+Errors: `400` for a missing `path` or an invalid body, `404` if the path does not exist.
+
+<Callout type="info" title="Scheme and host in returned URLs">
+  `url` and `downloadUrl` are built from the request's `Host` header, and use `https` only when the TLS connection terminates at Beamdrop. Behind a TLS-terminating reverse proxy they start with `http://`; rewrite the scheme, or build the URL from the token yourself.
+</Callout>
+
+### List
+
+`GET /api/shares/list` returns an array, newest first:
+
+```json
+[
+  {
+    "id": 1,
+    "path": "reports/q3.pdf",
+    "token": "3f2a9c...",
+    "hasPassword": true,
+    "expiresAt": "2026-12-08T10:00:00Z",
+    "accessCount": 4,
+    "createdAt": "2026-12-07T10:00:00Z",
+    "isDir": false
+  }
+]
+```
+
+### Delete
+
+`DELETE /api/shares/delete?token=<token>` revokes a link. Unknown tokens answer `404`.
+
+### Public access
+
+`GET /api/shares/access/<token>` (or `POST` with `{"password": "..."}`) needs no session. Its behaviour depends on the target and the query string:
+
+| Target | Query | Response |
+| --- | --- | --- |
+| File | none | JSON metadata: `path`, `name`, `size`, `sizeBytes`, `contentType`, `isDir`, `isFile` |
+| File | `mode=inline` | File content for in-browser preview |
+| File | `mode=download` | File content as an attachment |
+| Folder | none | JSON: `path`, `files` (name, isDir, size, modTime, path), `isDir` |
+| Folder | `mode=download` | The folder as a ZIP archive |
+| Folder | `file=<path>` | The same responses for a file or subfolder inside the shared folder; `path` is the value from the folder listing |
+
+If the link has a password and none was sent, the response is `401` with `{"requiresPassword": true, "path": "..."}`.
+
+### Direct download
+
+`GET /api/shares/download/<token>` streams the file as an attachment, or the folder as a ZIP. Password via `X-Share-Password` or `?pwd=`.
+
+## QR codes
+
+The share dialog and the Shares screen render a QR code of the share page URL in the browser. This is separate from the `-qr` flag, which prints the server's own URL as a QR code in the terminal at startup.

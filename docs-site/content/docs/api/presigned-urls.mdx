@@ -1,0 +1,386 @@
+---
+title: Presigned URLs
+description: Give anyone a link to one object without sharing API credentials.
+---
+
+A presigned URL lets someone download a single object without an API key. Beamdrop supports two kinds:
+
+| | Server-side `/dl/` links | Client-side signed URLs |
+| --- | --- | --- |
+| URL | `/dl/{token}` | `/api/v1/buckets/{bucket}/{key}?token=...&expires=...&access_key=...` |
+| Created by | `POST /api/v1/presign` | Your code, offline, from the secret key |
+| Expiry | Optional | Required |
+| Download limit | Optional (`maxDownloads`) | No |
+| Download count | Tracked | No |
+| Revoke one link | Yes | No, only by deleting the signing key |
+| Survives deleting the API key that created it | Yes | No |
+| Methods | `GET` downloads only | Any method the token was signed for |
+
+Use `/dl/` links when you need revocation, counting or download limits. Use client-side URLs when you want links without a server round trip.
+
+For links to folders, password protection or the web UI's sharing flow, see [Share links](/guides/share-links), which are a separate feature.
+
+The examples use the `BASE` variable and `sign` helpers defined in the [quick start](/api#quick-start).
+
+## Create a presigned URL
+
+```http
+POST /api/v1/presign
+Content-Type: application/json
+```
+
+<TypeTable
+  type={{
+    bucket: { type: 'string', description: 'Bucket name.', required: true },
+    key: { type: 'string', description: 'Object key.', required: true },
+    method: { type: 'string', description: 'GET or PUT. Only GET links can be downloaded through /dl/.', default: 'GET' },
+    expiresIn: { type: 'integer', description: 'Lifetime in seconds. Omit, or send 0 or less, for a link that never expires.' },
+    maxDownloads: { type: 'integer', description: 'Number of downloads after which the link stops working. Omit for unlimited.' },
+  }}
+/>
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign POST /api/v1/presign
+curl -X POST "$BASE/api/v1/presign" \
+  -H "$AUTH" -H "$DATE_HEADER" \
+  -H "Content-Type: application/json" \
+  -d '{"bucket":"my-bucket","key":"photos/img.jpg","expiresIn":86400,"maxDownloads":10}'
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const res = await fetch(`${BASE}/api/v1/presign`, {
+  method: "POST",
+  headers: { ...sign("POST", "/api/v1/presign"), "Content-Type": "application/json" },
+  body: JSON.stringify({
+    bucket: "my-bucket",
+    key: "photos/img.jpg",
+    expiresIn: 86400, // 24 hours
+    maxDownloads: 10,
+  }),
+});
+const link = await res.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+res = requests.post(
+    f"{BASE}/api/v1/presign",
+    headers=sign("POST", "/api/v1/presign"),
+    json={
+        "bucket": "my-bucket",
+        "key": "photos/img.jpg",
+        "expiresIn": 86400,  # 24 hours
+        "maxDownloads": 10,
+    },
+)
+print(res.json()["url"])
+```
+
+</Tab>
+</Tabs>
+
+**Response** `201 Created`
+
+```json
+{
+  "token": "3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e",
+  "url": "http://localhost:7777/dl/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e",
+  "bucket": "my-bucket",
+  "key": "photos/img.jpg",
+  "method": "GET",
+  "expiresAt": "2026-05-15T10:00:00Z",
+  "maxDownloads": 10,
+  "createdAt": "2026-05-14T10:00:00Z"
+}
+```
+
+`expiresAt` and `maxDownloads` are `null` when not set. The token is 32 random hex characters.
+
+The `url` is built from the request's `Host` header, with `https` only when Beamdrop itself terminates TLS. Behind a reverse proxy that terminates TLS, the URL starts with `http://`; build the public link yourself from `token` if that matters.
+
+Notes:
+
+- The bucket and key are stored as given; they are not checked for format or existence when the link is created. A link to a missing object returns `404` when it is used.
+- Creating a link is a `POST`, so the key needs `write` permission. A key with a `bucketScope` can only create links for its own bucket.
+- `method: "PUT"` is stored, but `/dl/` only serves downloads and answers such links with `403`. For uploads by a third party, use a [client-side signed URL](#client-side-signed-urls) signed for `PUT`.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST` | Body is not valid JSON, a field has the wrong type (for example `"expiresIn": "24h"`), or `method` is not `GET` or `PUT` |
+| 400 | `MISSING_FIELD` | `bucket` or `key` is missing |
+| 500 | `INTERNAL_ERROR` | The link could not be stored |
+
+## Download through a link
+
+```http
+GET /dl/{token}
+```
+
+Public: no headers, no signature. Anyone with the URL can download the object until the link expires, reaches its limit or is revoked.
+
+```bash
+curl -o img.jpg "http://localhost:7777/dl/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e"
+```
+
+The response carries `Content-Type`, `Content-Length` and `Last-Modified`, and supports `Range` requests. The content type comes from a short list of common extensions (html, css, js, json, png, jpg, jpeg, gif, svg, pdf, zip, txt, xml, webp, mp4, mp3); other files are sent as `application/octet-stream`.
+
+Every request that reaches the file increases `downloadCount` by one, including individual range requests.
+
+| Status | When |
+| --- | --- |
+| 200 / 206 | The file is served |
+| 400 | No token in the path |
+| 403 | The link was created with `method: "PUT"` |
+| 404 | No such token, or the object no longer exists |
+| 405 | Any method other than `GET`, including `HEAD` |
+| 410 | The link has expired or reached `maxDownloads` |
+
+Error bodies use the standard [error shape](/api/errors) with the code `INTERNAL_ERROR`; rely on the status code.
+
+## List presigned URLs
+
+```http
+GET /api/v1/presign
+```
+
+Returns every server-side link, newest first, whoever created it. Expired links remain in the list until the background cleanup removes them; links that hit their download limit remain until deleted.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign GET /api/v1/presign
+curl "$BASE/api/v1/presign" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const res = await fetch(`${BASE}/api/v1/presign`, { headers: sign("GET", "/api/v1/presign") });
+const { urls, count } = await res.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+res = requests.get(f"{BASE}/api/v1/presign", headers=sign("GET", "/api/v1/presign"))
+print(res.json())
+```
+
+</Tab>
+</Tabs>
+
+**Response** `200 OK`
+
+```json
+{
+  "urls": [
+    {
+      "id": 1,
+      "token": "3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e",
+      "bucket": "my-bucket",
+      "key": "photos/img.jpg",
+      "method": "GET",
+      "expiresAt": "2026-05-15T10:00:00Z",
+      "maxDownloads": 10,
+      "downloadCount": 3,
+      "createdBy": "BDK_a1b2c3d4e5f6a7b8",
+      "createdAt": "2026-05-14T10:00:00Z"
+    }
+  ],
+  "count": 1
+}
+```
+
+`expiresAt`, `maxDownloads` and `createdBy` are omitted when empty. `createdBy` is taken from an `X-Access-Key-Id` request header on the create call, if one was sent; it is not filled in from the signed `Authorization` header, so it is usually empty.
+
+## Get one presigned URL
+
+```http
+GET /api/v1/presign/{token}
+```
+
+Returns a single record in the same shape as a list entry. Returns `404 LINK_NOT_FOUND` if the token does not exist, has expired or has reached its download limit.
+
+```bash
+sign GET /api/v1/presign/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e
+curl "$BASE/api/v1/presign/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+## Revoke a presigned URL
+
+```http
+DELETE /api/v1/presign/{token}
+```
+
+Deletes the link. The next request to its `/dl/` URL gets `404`. The token can also be passed as a query parameter: `DELETE /api/v1/presign?token={token}`.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign DELETE /api/v1/presign/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e
+curl -X DELETE "$BASE/api/v1/presign/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const path = "/api/v1/presign/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e";
+const res = await fetch(BASE + path, { method: "DELETE", headers: sign("DELETE", path) });
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+path = "/api/v1/presign/3f9a1c0e7b2d4a6f8e1c3b5d7f9a2c4e"
+res = requests.delete(BASE + path, headers=sign("DELETE", path))
+```
+
+</Tab>
+</Tabs>
+
+**Response** `200 OK`
+
+```json
+{ "message": "Presigned URL revoked" }
+```
+
+Returns `404 LINK_NOT_FOUND` if the token does not exist, and `400 MISSING_FIELD` if no token is given.
+
+A key with a `bucketScope` cannot list, read or revoke links, because these requests do not name a bucket.
+
+## Client-side signed URLs
+
+You can also sign a URL yourself, with no call to the server. The URL points straight at the object endpoint and carries the signature in the query string:
+
+```text
+/api/v1/buckets/{bucket}/{key}?token={token}&expires={expires}&access_key={access_key_id}
+```
+
+<TypeTable
+  type={{
+    token: { type: 'string', description: 'URL-safe Base64 (with = padding) of the HMAC-SHA256 described below. URL-encode it in the query string.', required: true },
+    expires: { type: 'string', description: 'Expiry time, RFC 3339 (2026-05-15T10:00:00Z) or compact form (20260515T100000Z).', required: true },
+    access_key: { type: 'string', description: 'Access key ID whose secret signed the token.', required: true },
+  }}
+/>
+
+The token is computed as:
+
+```text
+message = METHOD + "\n" + BUCKET + "\n" + KEY + "\n" + EXPIRES_UNIX_SECONDS
+token   = Base64URL(HMAC-SHA256(secret_key, message))
+```
+
+- `METHOD` is the method the URL will be used with: `GET` for downloads, `PUT` for uploads, `HEAD` for metadata. A `GET` token does not work for `HEAD`.
+- `BUCKET` and `KEY` are the bucket name and object key, not the full path.
+- `EXPIRES_UNIX_SECONDS` is the same instant as the `expires` parameter, as Unix seconds.
+- Use the URL-safe alphabet (`-`, `_`) and keep the trailing `=`. The server compares the token byte for byte, so a token with its padding stripped is rejected.
+
+### Worked example
+
+Secret `sk_0123456789abcdef0123456789abcdef01234567`, `GET`, bucket `my-bucket`, key `photos/img.jpg`, expiring `2026-05-15T10:00:00Z` (Unix `1778839200`):
+
+```text
+message: GET\nmy-bucket\nphotos/img.jpg\n1778839200
+token:   Ptb3PedIENdIrJWcYwcvfSq9cIIv8TQ3g_W3PQkMhMM=
+```
+
+```text
+http://localhost:7777/api/v1/buckets/my-bucket/photos/img.jpg?token=Ptb3PedIENdIrJWcYwcvfSq9cIIv8TQ3g_W3PQkMhMM%3D&expires=2026-05-15T10:00:00Z&access_key=BDK_a1b2c3d4e5f6a7b8
+```
+
+### Generating a URL
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+BUCKET=my-bucket
+KEY=photos/img.jpg
+EXPIRES_UNIX=$(( $(date +%s) + 3600 ))   # one hour from now
+EXPIRES_ISO=$(date -u -d "@$EXPIRES_UNIX" +%Y-%m-%dT%H:%M:%SZ)   # GNU date
+
+TOKEN=$(printf 'GET\n%s\n%s\n%s' "$BUCKET" "$KEY" "$EXPIRES_UNIX" \
+  | openssl dgst -sha256 -hmac "$SECRET_KEY" -binary | base64 | tr '+/' '-_')
+
+curl -o img.jpg \
+  "$BASE/api/v1/buckets/$BUCKET/$KEY?token=${TOKEN//=/%3D}&expires=$EXPIRES_ISO&access_key=$ACCESS_KEY_ID"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+import { createHmac } from "node:crypto";
+
+function presignUrl(method, bucket, key, expiresInSeconds) {
+  const expiresUnix = Math.floor(Date.now() / 1000) + expiresInSeconds;
+  const expires = new Date(expiresUnix * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+  const token = createHmac("sha256", SECRET_KEY)
+    .update(`${method}\n${bucket}\n${key}\n${expiresUnix}`)
+    .digest("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_"); // keep the "=" padding
+
+  const params = new URLSearchParams({ token, expires, access_key: ACCESS_KEY_ID });
+  return `${BASE}/api/v1/buckets/${bucket}/${key}?${params}`;
+}
+
+console.log(presignUrl("GET", "my-bucket", "photos/img.jpg", 3600));
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+import base64
+import hashlib
+import hmac
+import time
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+
+
+def presign_url(method, bucket, key, expires_in_seconds):
+    expires_unix = int(time.time()) + expires_in_seconds
+    expires = datetime.fromtimestamp(expires_unix, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    message = f"{method}\n{bucket}\n{key}\n{expires_unix}".encode()
+    digest = hmac.new(SECRET_KEY.encode(), message, hashlib.sha256).digest()
+    token = base64.urlsafe_b64encode(digest).decode()  # keeps "=" padding
+
+    query = urlencode({"token": token, "expires": expires, "access_key": ACCESS_KEY_ID})
+    return f"{BASE}/api/v1/buckets/{bucket}/{key}?{query}"
+
+
+print(presign_url("GET", "my-bucket", "photos/img.jpg", 3600))
+```
+
+</Tab>
+</Tabs>
+
+The Go client offers the same as `PresignObjectURL(method, bucket, key, expiresAt)` in `pkg/client`.
+
+### How the server checks a signed URL
+
+- Signed URLs are checked by the API authentication middleware, so they only take effect when API authentication is enabled. When a `token` parameter is present, the `Authorization` header is not consulted.
+- The link fails if `expires` is missing, unparseable or in the past, if `access_key` is unknown, disabled or expired, or if the token does not match. All of these return `403 FORBIDDEN` with "Invalid or expired presigned URL".
+
+<Callout type="warn" title="Client-side URLs cannot be revoked one by one">
+A client-side URL stays valid until it expires. The only way to cut it off early is to delete the API key that signed it (which invalidates every URL it signed) or to delete the object. Prefer short lifetimes, or use `/dl/` links when you may need to revoke.
+</Callout>

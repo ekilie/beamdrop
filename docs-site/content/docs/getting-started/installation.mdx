@@ -1,0 +1,139 @@
+---
+title: Installation
+description: Install the beamdrop binary with the install script, a release archive, Docker, or a source build.
+---
+
+Beamdrop is a single static binary named `beamdrop`. The web UI is embedded in it, so there is nothing else to install. Release builds exist for Linux and macOS (amd64 and arm64) and Windows (amd64 and arm64).
+
+## Install script (Linux and macOS)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ekilie/beamdrop/main/docs/install.sh | sh
+```
+
+To read the script before running it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ekilie/beamdrop/main/docs/install.sh -o install.sh
+less install.sh
+sh install.sh
+```
+
+The script:
+
+1. Detects the OS (`linux` or `darwin`) and architecture (`amd64` or `arm64`). Other platforms are rejected.
+2. Resolves the latest release tag from GitHub, unless `BEAMDROP_VERSION` is set.
+3. Downloads `beamdrop-<os>-<arch>.tar.gz` and `checksums.txt` from the release, using `curl` or `wget`.
+4. Verifies the archive's SHA-256 checksum and aborts on a mismatch. If `checksums.txt` or a SHA-256 tool is unavailable it warns and continues.
+5. Extracts the binary and moves it into the install directory, using `sudo` if that directory is not writable.
+
+It reads two environment variables:
+
+<TypeTable
+  type={{
+    BEAMDROP_VERSION: {
+      type: 'string',
+      description: 'Release tag to install, for example v1.0.0.',
+      default: 'latest',
+    },
+    BEAMDROP_INSTALL: {
+      type: 'string',
+      description: 'Directory the binary is installed into.',
+      default: '/usr/local/bin',
+    },
+  }}
+/>
+
+```bash
+# A specific version
+BEAMDROP_VERSION=v1.0.0 sh install.sh
+
+# Into a user directory, no sudo needed
+BEAMDROP_INSTALL=~/.local/bin sh install.sh
+```
+
+If the install directory is not on your `PATH`, the script prints the `export PATH=...` line to add.
+
+## Release archives
+
+Each GitHub release has one archive per platform containing a single `beamdrop` binary (`beamdrop.exe` on Windows), plus `checksums.txt`.
+
+<Tabs items={['Linux amd64', 'Linux arm64', 'macOS Apple Silicon', 'macOS Intel', 'Windows']}>
+  <Tab value="Linux amd64">
+
+```bash
+curl -L https://github.com/ekilie/beamdrop/releases/latest/download/beamdrop-linux-amd64.tar.gz -o beamdrop-linux-amd64.tar.gz
+sudo tar -C /usr/local/bin -xzf beamdrop-linux-amd64.tar.gz
+rm beamdrop-linux-amd64.tar.gz
+```
+
+  </Tab>
+  <Tab value="Linux arm64">
+
+```bash
+curl -L https://github.com/ekilie/beamdrop/releases/latest/download/beamdrop-linux-arm64.tar.gz -o beamdrop-linux-arm64.tar.gz
+sudo tar -C /usr/local/bin -xzf beamdrop-linux-arm64.tar.gz
+rm beamdrop-linux-arm64.tar.gz
+```
+
+  </Tab>
+  <Tab value="macOS Apple Silicon">
+
+```bash
+curl -L https://github.com/ekilie/beamdrop/releases/latest/download/beamdrop-darwin-arm64.tar.gz -o beamdrop-darwin-arm64.tar.gz
+sudo tar -C /usr/local/bin -xzf beamdrop-darwin-arm64.tar.gz
+rm beamdrop-darwin-arm64.tar.gz
+```
+
+  </Tab>
+  <Tab value="macOS Intel">
+
+```bash
+curl -L https://github.com/ekilie/beamdrop/releases/latest/download/beamdrop-darwin-amd64.tar.gz -o beamdrop-darwin-amd64.tar.gz
+sudo tar -C /usr/local/bin -xzf beamdrop-darwin-amd64.tar.gz
+rm beamdrop-darwin-amd64.tar.gz
+```
+
+  </Tab>
+  <Tab value="Windows">
+
+Download `beamdrop-windows-amd64.zip` or `beamdrop-windows-arm64.zip` from the [releases page](https://github.com/ekilie/beamdrop/releases), extract `beamdrop.exe`, and put its folder on your `PATH`.
+
+  </Tab>
+</Tabs>
+
+## Docker
+
+The repository includes a multi-stage `Dockerfile` and a `docker-compose.yml`. The image runs as a non-root user, serves `/data` on port 7777 and has a health check against `/health/live`. See [Docker](/operations/docker).
+
+## Build from source
+
+You need Go 1.25 or later, [Bun](https://bun.sh) to build the web UI, `git` and `make`.
+
+```bash
+git clone https://github.com/ekilie/beamdrop.git
+cd beamdrop
+make build
+```
+
+`make build` runs `go mod tidy`, builds the frontend in `static/frontend` with `bun install && bun run build`, then compiles `./cmd/beam` into `./cmd/beam/beamdrop` with version information set through `-ldflags`.
+
+Other targets:
+
+```bash
+make dev          # go run ./cmd/beam --dir="." (frontend must already be built)
+make build-all    # cross-compile every platform into ./build and package archives
+make build-linux  # or build-darwin, build-windows
+```
+
+<Callout type="warn" title="go install does not work">
+  The Go binary embeds `static/frontend/dist` with `go:embed`, and that directory is not committed. `go install github.com/ekilie/beamdrop/cmd/beam@latest` therefore fails to compile. Build the frontend first, as `make build` does. A binary built without the frontend panics at startup with "frontend build not embedded".
+</Callout>
+
+## Verify the install
+
+```bash
+beamdrop -v
+```
+
+This prints the version and exits. `beamdrop -h` lists every option; see [Configuration](/getting-started/configuration) for the full reference.

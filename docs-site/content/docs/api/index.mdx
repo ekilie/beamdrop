@@ -1,0 +1,303 @@
+---
+title: API overview
+description: An S3-style REST API for buckets, objects, presigned links, API keys and webhooks.
+---
+
+Beamdrop exposes an S3-style REST API under `/api/v1/`. It stores objects in buckets, serves them back with range support, issues presigned download links, and notifies your services through signed webhooks. Every request is authenticated with an HMAC-SHA256 signature made from an API key.
+
+## Base URL
+
+All paths in this section are relative to the address your server listens on. The examples use `http://localhost:7777`, the first port Beamdrop tries when `-port` is not set. Replace it with your own origin, for example `https://files.example.com`.
+
+```text
+http://localhost:7777/api/v1/
+```
+
+## Endpoints
+
+| Method | Path | Purpose | Page |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/buckets` | List buckets | [Buckets](/api/buckets) |
+| `PUT` | `/api/v1/buckets/{bucket}` | Create a bucket | [Buckets](/api/buckets) |
+| `HEAD` | `/api/v1/buckets/{bucket}` | Check a bucket exists | [Buckets](/api/buckets) |
+| `GET` | `/api/v1/buckets/{bucket}` | Bucket info | [Buckets](/api/buckets) |
+| `DELETE` | `/api/v1/buckets/{bucket}` | Delete an empty bucket | [Buckets](/api/buckets) |
+| `PUT` | `/api/v1/buckets/{bucket}/{key}` | Upload an object (raw body) | [Objects](/api/objects) |
+| `POST` | `/api/v1/buckets/{bucket}/{key}` | Upload an object (multipart form) | [Objects](/api/objects) |
+| `GET` | `/api/v1/buckets/{bucket}/{key}` | Download an object | [Objects](/api/objects) |
+| `HEAD` | `/api/v1/buckets/{bucket}/{key}` | Object metadata | [Objects](/api/objects) |
+| `DELETE` | `/api/v1/buckets/{bucket}/{key}` | Delete an object | [Objects](/api/objects) |
+| `POST` | `/api/v1/presign` | Create a `/dl/` link | [Presigned URLs](/api/presigned-urls) |
+| `GET` | `/api/v1/presign` | List presigned links | [Presigned URLs](/api/presigned-urls) |
+| `GET` | `/api/v1/presign/{token}` | Get one presigned link | [Presigned URLs](/api/presigned-urls) |
+| `DELETE` | `/api/v1/presign/{token}` | Revoke a presigned link | [Presigned URLs](/api/presigned-urls) |
+| `GET` | `/dl/{token}` | Public download through a presigned link | [Presigned URLs](/api/presigned-urls) |
+| `GET`, `POST`, `DELETE` | `/api/v1/keys` | Manage API keys | [API keys](/api/api-keys) |
+| `GET`, `POST` | `/api/v1/webhooks` | List and create webhooks | [Webhooks](/api/webhooks) |
+| `PATCH`, `DELETE` | `/api/v1/webhooks/{id}` | Update or delete a webhook | [Webhooks](/api/webhooks) |
+| `POST` | `/api/v1/webhooks/{id}/test` | Send a test event | [Webhooks](/api/webhooks) |
+| `GET` | `/api/v1/webhooks/{id}/deliveries` | Recent delivery attempts | [Webhooks](/api/webhooks) |
+
+The server also has an MCP endpoint at `/api/mcp` that uses the same API key signing; see [MCP](/mcp).
+
+## Quick start
+
+Create an API key first, either on the **API keys** page of the web UI or with [`POST /api/v1/keys`](/api/api-keys). Then create a bucket, upload a file, read it back and share it. Each request is signed; [Authentication](/api/authentication) explains the signature, and the `sign` helpers below are the same ones used throughout these pages.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+BASE=http://localhost:7777
+ACCESS_KEY_ID=BDK_a1b2c3d4e5f6a7b8
+SECRET_KEY=sk_your_secret_key
+
+# sign METHOD PATH  -> sets $AUTH and $DATE_HEADER
+sign() {
+  local date sig
+  date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  sig=$(printf '%s\n%s\n%s' "$1" "$2" "$date" \
+    | openssl dgst -sha256 -hmac "$SECRET_KEY" -binary | base64)
+  AUTH="Authorization: Bearer $ACCESS_KEY_ID:$sig"
+  DATE_HEADER="X-Beamdrop-Date: $date"
+}
+
+# 1. Create a bucket
+sign PUT /api/v1/buckets/my-files
+curl -X PUT "$BASE/api/v1/buckets/my-files" -H "$AUTH" -H "$DATE_HEADER"
+
+# 2. Upload a file
+sign PUT /api/v1/buckets/my-files/photo.jpg
+curl -X PUT "$BASE/api/v1/buckets/my-files/photo.jpg" -H "$AUTH" -H "$DATE_HEADER" \
+  --data-binary @photo.jpg
+
+# 3. Download it again
+sign GET /api/v1/buckets/my-files/photo.jpg
+curl "$BASE/api/v1/buckets/my-files/photo.jpg" -H "$AUTH" -H "$DATE_HEADER" -o copy.jpg
+
+# 4. Create a presigned download link (downloading it needs no auth)
+sign POST /api/v1/presign
+curl -X POST "$BASE/api/v1/presign" -H "$AUTH" -H "$DATE_HEADER" \
+  -H "Content-Type: application/json" \
+  -d '{"bucket":"my-files","key":"photo.jpg","expiresIn":86400}'
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+import { createHmac } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+const BASE = "http://localhost:7777";
+const ACCESS_KEY_ID = "BDK_a1b2c3d4e5f6a7b8";
+const SECRET_KEY = "sk_your_secret_key";
+
+function sign(method, path) {
+  const date = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  const signature = createHmac("sha256", SECRET_KEY)
+    .update(`${method}\n${path}\n${date}`)
+    .digest("base64");
+  return {
+    Authorization: `Bearer ${ACCESS_KEY_ID}:${signature}`,
+    "X-Beamdrop-Date": date,
+  };
+}
+
+async function api(method, path, init = {}) {
+  return fetch(BASE + path, {
+    ...init,
+    method,
+    headers: { ...sign(method, path), ...init.headers },
+  });
+}
+
+// 1. Create a bucket
+await api("PUT", "/api/v1/buckets/my-files");
+
+// 2. Upload a file
+await api("PUT", "/api/v1/buckets/my-files/photo.jpg", {
+  body: await readFile("photo.jpg"),
+});
+
+// 3. Download it again
+const file = await (await api("GET", "/api/v1/buckets/my-files/photo.jpg")).arrayBuffer();
+
+// 4. Create a presigned download link (downloading it needs no auth)
+const link = await (
+  await api("POST", "/api/v1/presign", {
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bucket: "my-files", key: "photo.jpg", expiresIn: 86400 }),
+  })
+).json();
+console.log(link.url);
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+import base64
+import hashlib
+import hmac
+from datetime import datetime, timezone
+
+import requests
+
+BASE = "http://localhost:7777"
+ACCESS_KEY_ID = "BDK_a1b2c3d4e5f6a7b8"
+SECRET_KEY = "sk_your_secret_key"
+
+
+def sign(method, path):
+    date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    message = f"{method}\n{path}\n{date}".encode()
+    digest = hmac.new(SECRET_KEY.encode(), message, hashlib.sha256).digest()
+    return {
+        "Authorization": f"Bearer {ACCESS_KEY_ID}:{base64.b64encode(digest).decode()}",
+        "X-Beamdrop-Date": date,
+    }
+
+
+def api(method, path, **kwargs):
+    headers = {**sign(method, path), **kwargs.pop("headers", {})}
+    return requests.request(method, BASE + path, headers=headers, **kwargs)
+
+
+# 1. Create a bucket
+api("PUT", "/api/v1/buckets/my-files")
+
+# 2. Upload a file
+with open("photo.jpg", "rb") as f:
+    api("PUT", "/api/v1/buckets/my-files/photo.jpg", data=f)
+
+# 3. Download it again
+content = api("GET", "/api/v1/buckets/my-files/photo.jpg").content
+
+# 4. Create a presigned download link (downloading it needs no auth)
+link = api(
+    "POST",
+    "/api/v1/presign",
+    json={"bucket": "my-files", "key": "photo.jpg", "expiresIn": 86400},
+).json()
+print(link["url"])
+```
+
+</Tab>
+</Tabs>
+
+## Response format
+
+- Successful responses that carry data are JSON with `Content-Type: application/json`. Object downloads return the raw file bytes instead.
+- `HEAD` requests never have a body; read the status code and headers.
+- Deletes of buckets, objects, API keys and webhooks return `204 No Content`. Revoking a presigned link returns `200` with a short JSON message.
+- Errors use one JSON shape for every endpoint:
+
+```json
+{
+  "error": {
+    "code": "BUCKET_NOT_FOUND",
+    "message": "Bucket 'photos' not found",
+    "category": "NOT_FOUND"
+  }
+}
+```
+
+See [Errors](/api/errors) for every code and status.
+
+## Conventions
+
+- **Field names.** Request and response bodies use camelCase (`expiresIn`, `accessKeyId`, `maxDownloads`). The webhook create and update requests are the exception: they take snake_case fields (`event_types`, `bucket_scope`, `rotate_secret`), and webhook payloads delivered to your endpoint are snake_case too.
+- **Durations** are integers in seconds (`"expiresIn": 86400`), not strings such as `"24h"`.
+- **Timestamps** are RFC 3339 strings, for example `2026-05-14T10:00:00Z`.
+- **Object keys** can contain `/`, so `photos/2026/img.jpg` is one key. The API treats `/` only as a naming convention.
+- **Query strings and bodies are not signed.** The signature covers the method, the URL path and the timestamp only.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Bucket name | 3 to 63 characters, matching `^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`, not shaped like an IPv4 address |
+| Object key | 1 to 1024 bytes, must not start with `/` or contain `..` |
+| Request timestamp | Within 15 minutes of the server clock, either direction |
+| Total storage | `-max-storage` (unlimited by default); writes are refused with `507 STORAGE_FULL` once it is reached |
+
+### Rate limiting
+
+Rate limiting is per client IP and enabled by default. It uses token buckets that refill continuously, with three independent tiers:
+
+| Tier | Requests | Default |
+| --- | --- | --- |
+| General | Everything not in another tier | 100 per minute |
+| Upload | `PUT` on any `/api/v1/buckets/...` path, and `POST` or `PUT` to the web UI's `/upload` | 10 per minute |
+| Auth | `/auth/login` | 5 per minute |
+
+Set the general rate with `-rate-limit` (or `BEAMDROP_RATE_LIMIT`); the upload tier is 10% and the auth tier 5% of it, each at least 1. `-rate-limit 0` disables rate limiting. A limited request gets `429 RATE_LIMIT_EXCEEDED` with `Retry-After` (seconds) and `X-Retryable: true` headers. Behind a reverse proxy, set `-trusted-proxies` so the real client IP is used; see [Configuration](/getting-started/configuration).
+
+## Calling the API from a browser
+
+CORS is off unless you start the server with `-allowed-origins` (a comma-separated list of origins). With CORS off, preflight `OPTIONS` requests get `403`. With it on, preflight responses allow the methods `GET`, `POST` and `OPTIONS` and the request headers `Content-Type`, `Authorization` and `X-Request-ID`. Server-side code (curl, Node.js, Python) is not affected by CORS. Never ship an API secret to a browser: generate [presigned URLs](/api/presigned-urls) on your server and hand those out instead.
+
+## Postman collection
+
+The repository ships a Postman collection that signs every request for you.
+
+<Steps>
+<Step>
+
+### Import
+
+In Postman, choose **Import** and add both files from the `docs/` folder of the repository: `beamdrop-api.postman_collection.json` and `beamdrop-api.postman_environment.json`.
+
+</Step>
+<Step>
+
+### Select the environment
+
+Pick **Beamdrop API Environment** in the environment dropdown and set `base_url` to your server (the file defaults to `http://localhost:8080`; a server started without `-port` usually listens on `7777`).
+
+</Step>
+<Step>
+
+### Create a key and go
+
+Run **1. API Key Management → Create API Key**. The test script stores `access_key_id`, `secret_key` and `key_id` in the environment. Every later request is signed by the collection's pre-request script.
+
+</Step>
+</Steps>
+
+The collection is organised into five folders:
+
+| Folder | Contents |
+| --- | --- |
+| 1. API Key Management | Create, list and delete keys |
+| 2. Bucket Operations | Create, list, check (`HEAD`) and delete buckets |
+| 3. Object Operations | Text, JSON and binary uploads, download, range download, metadata, listing, delete |
+| 4. Complete Flow Tests | "Basic CRUD" and "Nested Objects" scenarios for the Collection Runner |
+| 5. Error Cases | Missing bucket, missing object, invalid bucket name, deleting a non-empty bucket |
+
+Environment variables:
+
+| Variable | Description | Set by |
+| --- | --- | --- |
+| `base_url` | Server URL | You |
+| `access_key_id` | API access key ID | Create API Key |
+| `secret_key` | API secret key | Create API Key |
+| `key_id` | Created key ID | Create API Key |
+| `bucket_name` | Default test bucket | You |
+| `object_key` | Default test object | You |
+
+To run a flow, click **Run** next to the collection, pick a folder such as "Flow 1: Basic CRUD", and start the run. Any request can be exported with **Copy as cURL** for use in a terminal.
+
+<Callout type="warn" title="Requests that do not match the current server">
+The "List Objects" requests call `GET /api/v1/buckets/{bucket}?list`. The current server answers that path with bucket information rather than an object listing; see [Objects](/api/objects#list-objects). The "Delete API Key" request calls `/api/v1/keys/{key_id}`, but the server deletes keys with `DELETE /api/v1/keys?accessKeyId=...`; see [API keys](/api/api-keys#delete-an-api-key).
+</Callout>
+
+If a request fails with "Invalid signature", check the machine clock first, then that the environment is selected and `secret_key` is set. "Unauthorized" usually means no key has been created yet.
+
+<Cards>
+  <Card title="Authentication" href="/api/authentication" description="Build the HMAC signature and headers." />
+  <Card title="Objects" href="/api/objects" description="Upload, download and delete files." />
+  <Card title="Webhooks" href="/api/webhooks" description="Get notified when objects and buckets change." />
+  <Card title="Errors" href="/api/errors" description="Error codes, categories and HTTP statuses." />
+</Cards>

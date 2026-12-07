@@ -1,0 +1,37 @@
+---
+title: llms.txt
+description: Beamdrop serves a plain-text summary of itself at /llms.txt so language models and agents can learn the API without reading the full docs.
+---
+
+Every Beamdrop server serves an `llms.txt` file. It follows the llms.txt convention: a short Markdown overview written for language models. Point an agent at it when you want it to work with the API directly instead of through [MCP](/mcp).
+
+## Endpoints
+
+| Request | Returns |
+| --- | --- |
+| `GET /llms.txt` | The short version: key facts, the signing scheme, an API quick reference and links to the full docs. |
+| `GET /llms.txt?full=true` | The long version, a complete reference covering configuration, the API, presigned URLs, webhooks and MCP. |
+
+- Both are returned as `text/plain; charset=utf-8`.
+- Any method other than `GET` gets `405 Method Not Allowed`.
+- There is no separate `/llms-full.txt` route. Use the `full=true` query parameter.
+
+```bash
+curl https://files.example.com/llms.txt
+curl "https://files.example.com/llms.txt?full=true"
+```
+
+The content is compiled into the binary from `static/llms.txt` and `static/llms-full.txt`, so it always matches the build that is running. Copies also live in `docs/` in the repository.
+
+## Access
+
+`/llms.txt` is not on the session middleware's public route list. On a server started without a UI password it needs no login. With `-p` set, it needs a valid session, so a browser that is logged in can open it but an anonymous agent gets `401`.
+
+## Known inaccuracies
+
+Some details in the bundled files do not match the current code:
+
+- They give the MCP endpoint as `/mcp`. The real route is `/api/mcp`.
+- `llms-full.txt` lists the `delete_api_key` parameter as `id`. The tool expects `accessKeyId`.
+
+Use [MCP server](/mcp) and [Tools](/mcp/tools) as the reference for those details.

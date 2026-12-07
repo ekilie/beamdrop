@@ -1,0 +1,548 @@
+---
+title: Webhooks
+description: Receive signed HTTP callbacks when buckets and objects change.
+---
+
+A webhook is an HTTPS (or HTTP) endpoint of yours that Beamdrop calls with a signed JSON `POST` when something happens, for example an object being uploaded. Deliveries are queued in the database and retried with exponential backoff until your endpoint accepts them or the retries run out.
+
+## Endpoints
+
+The webhook API is served at two base paths that behave the same:
+
+| Base path | Authentication | Used by |
+| --- | --- | --- |
+| `/api/v1/webhooks` | [Signed API request](/api/authentication). If the server has a password (`-p`), a logged-in session cookie is needed as well. | Scripts and services |
+| `/api/webhooks` | Web UI login session when the server has a password (`-p`) | The dashboard's **Webhooks** page |
+
+A key with a `bucketScope` cannot manage webhooks. Creating, updating, deleting and testing need `write` permission; listing needs `read`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/webhooks` | List webhooks |
+| `POST` | `/api/v1/webhooks` | Create a webhook |
+| `PATCH` | `/api/v1/webhooks/{id}` | Update a webhook or rotate its secret |
+| `DELETE` | `/api/v1/webhooks/{id}` | Delete a webhook and its delivery history |
+| `POST` | `/api/v1/webhooks/{id}/test` | Queue a test event |
+| `GET` | `/api/v1/webhooks/{id}/deliveries` | The 50 most recent deliveries |
+
+The examples use the `BASE` variable and `sign` helpers defined in the [quick start](/api#quick-start).
+
+## Events
+
+| Event | Sent when | `data` |
+| --- | --- | --- |
+| `beamdrop.object.created` | An object is uploaded through the API (`PUT` or multipart `POST`), including when it replaces an existing object | `bucket`, `key`, `size`, `etag` |
+| `beamdrop.object.deleted` | An object is deleted through the API | `bucket`, `key` |
+| `beamdrop.bucket.created` | A bucket is created through the API | `bucket` |
+| `beamdrop.bucket.deleted` | A bucket is deleted through the API | `bucket` |
+| `beamdrop.test` | `POST /api/v1/webhooks/{id}/test` is called | `webhook_id`, `message` |
+
+Events come from the `/api/v1/buckets` API only. Uploads, deletes and other changes made in the web UI file browser do not emit events.
+
+The server also accepts subscriptions to `beamdrop.object.updated`, `beamdrop.share.created`, `beamdrop.share.deleted`, `beamdrop.presign.created` and `beamdrop.presign.deleted`, but the current release never emits them. Replacing an object sends `beamdrop.object.created`.
+
+### Choosing events
+
+`event_types` is a list of event names. Each family also has a wildcard: `beamdrop.object.*`, `beamdrop.bucket.*`, `beamdrop.share.*` and `beamdrop.presign.*`. Any other value is rejected.
+
+| `event_types` | Receives |
+| --- | --- |
+| `["beamdrop.object.created"]` | Only that event |
+| `["beamdrop.object.*", "beamdrop.bucket.deleted"]` | All object events and bucket deletions |
+| `[]` | Every event, including `beamdrop.test` |
+| omitted | Nothing |
+
+<Callout type="warn" title="Always send event_types">
+A webhook created without `event_types` is stored with no subscription and matches no events. Send `[]` to subscribe to everything. An empty list in a `PATCH` is ignored, so a webhook cannot be switched to "all events" after creation; delete and recreate it instead.
+</Callout>
+
+`bucket_scope` limits a webhook to events for one bucket. The bucket is taken from the event's `resource_path` (the part before the first `/`).
+
+## Create a webhook
+
+```http
+POST /api/v1/webhooks
+Content-Type: application/json
+```
+
+<TypeTable
+  type={{
+    url: { type: 'string', description: 'Endpoint to deliver to. Must start with http:// or https://.', required: true },
+    name: { type: 'string', description: 'A label for the webhook.', default: 'webhook' },
+    event_types: { type: 'string[]', description: 'Events to subscribe to. Use [] for all events. See Choosing events.' },
+    bucket_scope: { type: 'string', description: 'Only deliver events for this bucket. Empty means all buckets.' },
+  }}
+/>
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign POST /api/v1/webhooks
+curl -X POST "$BASE/api/v1/webhooks" \
+  -H "$AUTH" -H "$DATE_HEADER" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "thumbnailer",
+    "url": "https://hooks.example.com/beamdrop",
+    "event_types": ["beamdrop.object.created"],
+    "bucket_scope": "photos"
+  }'
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const res = await fetch(`${BASE}/api/v1/webhooks`, {
+  method: "POST",
+  headers: { ...sign("POST", "/api/v1/webhooks"), "Content-Type": "application/json" },
+  body: JSON.stringify({
+    name: "thumbnailer",
+    url: "https://hooks.example.com/beamdrop",
+    event_types: ["beamdrop.object.created"],
+    bucket_scope: "photos",
+  }),
+});
+const { webhook, secret } = await res.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+res = requests.post(
+    f"{BASE}/api/v1/webhooks",
+    headers=sign("POST", "/api/v1/webhooks"),
+    json={
+        "name": "thumbnailer",
+        "url": "https://hooks.example.com/beamdrop",
+        "event_types": ["beamdrop.object.created"],
+        "bucket_scope": "photos",
+    },
+)
+data = res.json()
+secret = data["secret"]
+```
+
+</Tab>
+</Tabs>
+
+**Response** `201 Created`
+
+```json
+{
+  "webhook": {
+    "id": 1,
+    "name": "thumbnailer",
+    "targetUrl": "https://hooks.example.com/beamdrop",
+    "enabled": true,
+    "eventTypes": "[\"beamdrop.object.created\"]",
+    "bucketScope": "photos",
+    "createdAt": "2026-05-14T10:00:00Z",
+    "updatedAt": "2026-05-14T10:00:00Z"
+  },
+  "secret": "whsec_4f1d...",
+  "warning": "Save the secret now — it will not be shown again."
+}
+```
+
+The secret is `whsec_` followed by 64 hex characters. `eventTypes` in webhook objects is the subscription list encoded as a JSON string; parse it to get the array.
+
+<Callout type="warn" title="The secret is shown once">
+Store the secret where your receiver can read it. It is kept encrypted on the server and is only returned here and when you rotate it.
+</Callout>
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST` | Invalid JSON, an unknown event type, or a URL that does not start with `http://` or `https://` |
+| 400 | `MISSING_FIELD` | `url` is missing |
+| 500 | `WRITE_FAILED` | The webhook could not be stored |
+
+## List webhooks
+
+```http
+GET /api/v1/webhooks
+```
+
+```bash
+sign GET /api/v1/webhooks
+curl "$BASE/api/v1/webhooks" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+**Response** `200 OK`
+
+```json
+{
+  "webhooks": [
+    {
+      "id": 1,
+      "name": "thumbnailer",
+      "targetUrl": "https://hooks.example.com/beamdrop",
+      "enabled": true,
+      "eventTypes": "[\"beamdrop.object.created\"]",
+      "bucketScope": "photos",
+      "createdAt": "2026-05-14T10:00:00Z",
+      "updatedAt": "2026-05-14T10:00:00Z",
+      "lastDeliveryAt": "2026-05-14T10:05:12Z"
+    }
+  ],
+  "count": 1
+}
+```
+
+`lastDeliveryAt` is the time of the last successful delivery and `lastError` the most recent failure message; both are omitted when empty.
+
+## Update a webhook
+
+```http
+PATCH /api/v1/webhooks/{id}
+Content-Type: application/json
+```
+
+Send only the fields to change.
+
+<TypeTable
+  type={{
+    name: { type: 'string', description: 'New label.' },
+    url: { type: 'string', description: 'New endpoint. Validated like on create.' },
+    enabled: { type: 'boolean', description: 'false pauses deliveries. Deliveries that come due while disabled are dead-lettered, not held.' },
+    event_types: { type: 'string[]', description: 'Replaces the subscription. An empty list is ignored.' },
+    bucket_scope: { type: 'string', description: 'New bucket scope. Send an empty string to remove it.' },
+    rotate_secret: { type: 'boolean', description: 'Generate a new signing secret and return it.', default: 'false' },
+  }}
+/>
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign PATCH /api/v1/webhooks/1
+curl -X PATCH "$BASE/api/v1/webhooks/1" \
+  -H "$AUTH" -H "$DATE_HEADER" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true, "rotate_secret": true}'
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const res = await fetch(`${BASE}/api/v1/webhooks/1`, {
+  method: "PATCH",
+  headers: { ...sign("PATCH", "/api/v1/webhooks/1"), "Content-Type": "application/json" },
+  body: JSON.stringify({ enabled: true, rotate_secret: true }),
+});
+const { secret } = await res.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+res = requests.patch(
+    f"{BASE}/api/v1/webhooks/1",
+    headers=sign("PATCH", "/api/v1/webhooks/1"),
+    json={"enabled": True, "rotate_secret": True},
+)
+print(res.json())
+```
+
+</Tab>
+</Tabs>
+
+**Response** `200 OK`
+
+```json
+{
+  "updated": true,
+  "secret": "whsec_9c2e...",
+  "warning": "New secret generated. Save it now — it will not be shown again."
+}
+```
+
+`secret` and `warning` are present only when `rotate_secret` is `true`. The new secret takes effect immediately, so update your receiver at the same time. An unknown `id` returns `500 WRITE_FAILED`.
+
+## Delete a webhook
+
+```http
+DELETE /api/v1/webhooks/{id}
+```
+
+Deletes the webhook and its delivery history. Returns `204 No Content`; an unknown `id` returns `500 WRITE_FAILED`.
+
+```bash
+sign DELETE /api/v1/webhooks/1
+curl -X DELETE "$BASE/api/v1/webhooks/1" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+## Send a test event
+
+```http
+POST /api/v1/webhooks/{id}/test
+```
+
+```bash
+sign POST /api/v1/webhooks/1/test
+curl -X POST "$BASE/api/v1/webhooks/1/test" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+**Response** `200 OK`
+
+```json
+{ "sent": true, "message": "Test event queued for delivery" }
+```
+
+Returns `404 PATH_NOT_FOUND` if the webhook does not exist.
+
+The call emits a `beamdrop.test` event with `resource_path` set to `test` and `actor` set to `api`. Like any event, it is delivered to every enabled webhook whose subscription matches, not only to `{id}`. In practice that means webhooks created with `event_types: []` and no `bucket_scope`. A webhook subscribed to specific events will not receive the test; check its deliveries after a real upload instead.
+
+## List deliveries
+
+```http
+GET /api/v1/webhooks/{id}/deliveries
+```
+
+Returns the 50 most recent delivery records for the webhook, newest first.
+
+```bash
+sign GET /api/v1/webhooks/1/deliveries
+curl "$BASE/api/v1/webhooks/1/deliveries" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+**Response** `200 OK`
+
+```json
+{
+  "deliveries": [
+    {
+      "id": 42,
+      "webhookId": 1,
+      "eventId": "0b6c3f9e-2a1d-4c8b-9e7f-5d4a3b2c1e0f",
+      "status": "delivered",
+      "attemptCount": 1,
+      "nextAttemptAt": "2026-05-14T10:05:10Z",
+      "lastHttpStatus": 200,
+      "lastDurationMs": 87,
+      "createdAt": "2026-05-14T10:05:10Z",
+      "updatedAt": "2026-05-14T10:05:12Z",
+      "deliveredAt": "2026-05-14T10:05:12Z"
+    }
+  ],
+  "count": 1
+}
+```
+
+| `status` | Meaning |
+| --- | --- |
+| `pending` | Waiting for its first attempt |
+| `failed` | An attempt failed; another is scheduled at `nextAttemptAt` |
+| `delivered` | Your endpoint answered with a 2xx status |
+| `dead_letter` | Given up: retries exhausted, a non-retryable response, or the webhook was disabled or deleted |
+
+An `id` that is not a number returns `400 MISSING_FIELD`; an unknown sub-path returns `404`.
+
+## The delivery request
+
+Each delivery is a `POST` to your URL with a JSON body:
+
+```http
+POST /beamdrop HTTP/1.1
+Host: hooks.example.com
+Content-Type: application/json
+User-Agent: Beamdrop-Webhook/1.0
+X-Beamdrop-Event: beamdrop.object.created
+X-Beamdrop-Delivery-Id: 42
+X-Beamdrop-Webhook-Id: 42
+X-Beamdrop-Timestamp: 2026-05-14T10:05:10Z
+X-Beamdrop-Signature: v1=5d2f0c...e91a
+```
+
+```json
+{
+  "event_id": "0b6c3f9e-2a1d-4c8b-9e7f-5d4a3b2c1e0f",
+  "event_type": "beamdrop.object.created",
+  "resource_type": "object",
+  "resource_path": "photos/2026/img.jpg",
+  "actor": "BDK_a1b2c3d4e5f6a7b8",
+  "created_at": "2026-05-14T10:05:10Z",
+  "attempt": 1,
+  "data": {
+    "bucket": "photos",
+    "key": "2026/img.jpg",
+    "size": 102400,
+    "etag": "d41d8cd98f00b204e9800998ecf8427e"
+  }
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `event_id` | UUID of the event. The same across retries; use it to ignore duplicates. |
+| `event_type` | One of the [event names](#events) |
+| `resource_type` | `object`, `bucket` or `test` |
+| `resource_path` | `bucket/key` for objects, `bucket` for buckets |
+| `actor` | Access key ID that made the change. Empty when the server runs with `-api-auth=false`. |
+| `created_at` | When the event happened, RFC 3339 UTC |
+| `attempt` | 1 for the first attempt, then 2, 3 and so on |
+| `data` | Event-specific fields, see [Events](#events) |
+
+| Header | Value |
+| --- | --- |
+| `X-Beamdrop-Event` | The event type |
+| `X-Beamdrop-Delivery-Id` | Delivery ID. Stays the same across retries of one delivery. |
+| `X-Beamdrop-Webhook-Id` | In the current release this carries the delivery ID, not the webhook ID |
+| `X-Beamdrop-Timestamp` | Time of this attempt, RFC 3339 UTC. Changes on every retry. |
+| `X-Beamdrop-Signature` | `v1=` followed by the hex HMAC-SHA256 signature |
+
+## Verifying signatures
+
+The signature is computed over the timestamp header, the delivery ID header and the raw request body, joined by newlines:
+
+```text
+signed_payload = X-Beamdrop-Timestamp + "\n" + X-Beamdrop-Delivery-Id + "\n" + raw_body
+signature      = "v1=" + hex(HMAC-SHA256(webhook_secret, signed_payload))
+```
+
+The HMAC key is the full secret string, including the `whsec_` prefix. To verify a delivery:
+
+1. Read the raw body bytes before parsing JSON. Re-serialising parsed JSON changes the bytes and breaks the check.
+2. Compute the expected signature and compare it to `X-Beamdrop-Signature` with a constant-time comparison.
+3. Reject requests whose `X-Beamdrop-Timestamp` is far from your clock (for example more than 5 minutes) to limit replays. Beamdrop does not enforce a window for you.
+4. Skip events whose `event_id` you have already processed.
+
+<Tabs groupId="language" persist items={['JavaScript', 'Python', 'Go']}>
+<Tab value="JavaScript">
+
+```js
+import express from "express";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const SECRET = process.env.BEAMDROP_WEBHOOK_SECRET; // whsec_...
+const app = express();
+
+app.post("/beamdrop", express.raw({ type: "application/json" }), (req, res) => {
+  const timestamp = req.get("X-Beamdrop-Timestamp") ?? "";
+  const deliveryId = req.get("X-Beamdrop-Delivery-Id") ?? "";
+  const received = req.get("X-Beamdrop-Signature") ?? "";
+
+  const expected =
+    "v1=" +
+    createHmac("sha256", SECRET)
+      .update(`${timestamp}\n${deliveryId}\n`)
+      .update(req.body) // raw Buffer
+      .digest("hex");
+
+  const ok =
+    received.length === expected.length &&
+    timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+  const fresh = Math.abs(Date.now() - Date.parse(timestamp)) < 5 * 60 * 1000;
+  if (!ok || !fresh) return res.sendStatus(401);
+
+  const event = JSON.parse(req.body.toString("utf8"));
+  // Queue the work and answer fast.
+  console.log(event.event_type, event.resource_path);
+  res.sendStatus(204);
+});
+
+app.listen(3000);
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+import hashlib
+import hmac
+import os
+from datetime import datetime, timezone
+
+from flask import Flask, abort, request
+
+SECRET = os.environ["BEAMDROP_WEBHOOK_SECRET"].encode()  # whsec_...
+app = Flask(__name__)
+
+
+@app.post("/beamdrop")
+def beamdrop_webhook():
+    timestamp = request.headers.get("X-Beamdrop-Timestamp", "")
+    delivery_id = request.headers.get("X-Beamdrop-Delivery-Id", "")
+    received = request.headers.get("X-Beamdrop-Signature", "")
+    body = request.get_data()  # raw bytes
+
+    signed = f"{timestamp}\n{delivery_id}\n".encode() + body
+    expected = "v1=" + hmac.new(SECRET, signed, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(received, expected):
+        abort(401)
+
+    sent_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    if abs((datetime.now(timezone.utc) - sent_at).total_seconds()) > 300:
+        abort(401)
+
+    event = request.get_json()
+    # Queue the work and answer fast.
+    print(event["event_type"], event["resource_path"])
+    return "", 204
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"os"
+	"time"
+)
+
+var secret = []byte(os.Getenv("BEAMDROP_WEBHOOK_SECRET")) // whsec_...
+
+func handleBeamdrop(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	timestamp := r.Header.Get("X-Beamdrop-Timestamp")
+	deliveryID := r.Header.Get("X-Beamdrop-Delivery-Id")
+
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(timestamp + "\n" + deliveryID + "\n"))
+	mac.Write(body)
+	expected := "v1=" + hex.EncodeToString(mac.Sum(nil))
+
+	if !hmac.Equal([]byte(expected), []byte(r.Header.Get("X-Beamdrop-Signature"))) {
+		http.Error(w, "bad signature", http.StatusUnauthorized)
+		return
+	}
+	sentAt, err := time.Parse(time.RFC3339, timestamp)
+	if err != nil || time.Since(sentAt).Abs() > 5*time.Minute {
+		http.Error(w, "stale", http.StatusUnauthorized)
+		return
+	}
+
+	// Parse body, queue the work, answer fast.
+	w.WriteHeader(http.StatusNoContent)
+}
+```
+
+</Tab>
+</Tabs>
+
+## Delivery and retries
+
+- A background worker checks for due deliveries every 5 seconds and sends up to 20 per pass, one at a time.
+- Each attempt has a 10-second timeout. Answer with a 2xx status quickly and do slow work afterwards.
+- Any 2xx response marks the delivery `delivered`.
+- Network errors, timeouts and the statuses `408`, `425`, `429`, `500`, `502`, `503` and `504` are retried.
+- Every other response status, including other `4xx` statuses, dead-letters the delivery immediately.
+- A delivery is attempted at most 8 times. The delay before the next attempt is `2s × 2^n` (where `n` is the number of attempts made so far), capped at 15 minutes, plus up to 2 seconds of random jitter: roughly 4 s, 8 s, 16 s, 32 s, 64 s, 128 s and 256 s, about 8.5 minutes from first to last attempt.
+- Each failure is stored on the delivery (`lastHttpStatus`, `lastError`) and on the webhook (`lastError`).
+
+Events are handed to a queue of 1000 in memory before they are written to the database. If that queue is full, new events are dropped and a warning is logged. Events and delivery records older than 7 days are deleted by the periodic cleanup.

@@ -1,0 +1,160 @@
+---
+title: MCP server
+description: Beamdrop's built-in Model Context Protocol endpoint lets AI agents manage buckets, objects, presigned URLs and API keys over JSON-RPC.
+---
+
+Beamdrop includes a Model Context Protocol (MCP) server written in Go. It runs inside the main Beamdrop process, so there is nothing extra to install or start. An MCP client such as Claude Desktop sends JSON-RPC 2.0 requests to one HTTP endpoint and gets access to 16 tools for buckets, objects, presigned URLs and API keys. See [Tools](/mcp/tools) for the full list.
+
+## Endpoint
+
+| Property | Value |
+| --- | --- |
+| URL | `/api/mcp` on the Beamdrop server, for example `https://files.example.com/api/mcp` |
+| Transport | `streamable-http` (one JSON-RPC request per `POST`, one JSON response) |
+| Protocol version | `2024-11-05` |
+| Methods | `initialize`, `ping`, `tools/list`, `tools/call` |
+| Server name | `beamdrop` (version is the Beamdrop build version) |
+
+The MCP server is always registered. No flag turns it on or off. Access is controlled by API key authentication, described below.
+
+<Callout type="warn" title="The path is /api/mcp">
+  `llms.txt` and some older docs say the endpoint is `/mcp`. The server registers the route at `/api/mcp`, and `/mcp` does not reach the MCP handler.
+</Callout>
+
+### HTTP methods
+
+| Method | Auth | Behaviour |
+| --- | --- | --- |
+| `GET` | None from the MCP route (see [Password-protected instances](#password-protected-instances)) | Returns discovery information as JSON. |
+| `POST` | API key (HMAC-SHA256) | Processes one JSON-RPC request. |
+| `OPTIONS` | None | Answered by the CORS middleware before the MCP handler: `403` while CORS is off (the default), `200` with CORS headers for an origin listed in `-allowed-origins`. |
+| Any other | None | `405 Method Not Allowed`. |
+
+`GET /api/mcp` returns:
+
+```json
+{
+  "protocol": "mcp",
+  "transport": "streamable-http",
+  "version": "2024-11-05",
+  "name": "beamdrop",
+  "description": "Beamdrop MCP endpoint. POST JSON-RPC requests to this URL.",
+  "methods": ["initialize", "ping", "tools/list", "tools/call"]
+}
+```
+
+### Request rules
+
+- `Content-Type` must be exactly `application/json`, or absent. Any other value, including `application/json; charset=utf-8`, gets `415 Unsupported Media Type`.
+- The server reads at most 1 MiB of the request body. Anything longer is cut off and the request fails to parse. This also limits how much content you can send to `put_object` in one call.
+- An empty body gets `400 Bad Request`.
+- Send one JSON-RPC object per request. JSON-RPC batch arrays are not supported and fail with a parse error.
+- A request without an `id` (or with `"id": null`) is treated as a notification. The server returns `202 Accepted` with no body. `notifications/initialized` is accepted; other notifications are ignored.
+- `jsonrpc` must be `"2.0"`.
+
+Successful responses are `200 OK` with `Content-Type: application/json`. Protocol-level failures use standard JSON-RPC error codes:
+
+| Code | Meaning | When |
+| --- | --- | --- |
+| `-32700` | Parse error | Body is not a valid JSON-RPC object |
+| `-32600` | Invalid request | `jsonrpc` is not `"2.0"` |
+| `-32601` | Method not found | Unknown method, or `tools/call` with an unknown tool name |
+| `-32602` | Invalid params | `tools/call` params could not be decoded |
+
+Tool failures (bucket not found, missing argument and so on) are not JSON-RPC errors. They come back as a normal result with `isError: true`. See [Tool results](/mcp/tools#tool-results).
+
+## Authentication
+
+`POST /api/mcp` goes through the same API key middleware as the S3-style API. Every request needs two headers:
+
+```text
+Authorization: Bearer <AccessKeyID>:<Signature>
+X-Beamdrop-Date: <RFC 3339 UTC timestamp, e.g. 2026-01-15T10:30:00Z>
+```
+
+The signature is `Base64(HMAC-SHA256(SecretKey, "POST\n/api/mcp\n" + timestamp))`. The timestamp must be within 15 minutes of the server clock. See [Authentication](/api/authentication) for the full signing scheme and [API keys](/api/api-keys) for creating keys.
+
+Requirements for the key:
+
+- **Write permission.** Every MCP call is a `POST`, and the middleware maps `POST` to the `write` permission. A read-only key gets `403`.
+- **No bucket scope.** The middleware can only find a bucket in `/api/v1/buckets/...` and `/api/v1/presign` requests. For `/api/mcp` it finds none, so a bucket-scoped key is rejected with `403 API key is restricted to a specific bucket`.
+
+<Callout title="Give MCP keys to trusted clients">
+  The MCP tools cover every bucket on the server, presigned URLs and API key management. Create a dedicated key for each MCP client so you can delete it on its own.
+</Callout>
+
+### Signatures expire
+
+The signature covers the timestamp, and the server rejects timestamps more than 15 minutes old. A fixed `Authorization` and `X-Beamdrop-Date` pair in a client config file therefore stops working after 15 minutes. To use a fixed config you need a client or local wrapper that computes both headers for each request.
+
+### API auth setting
+
+API key checks on `POST /api/mcp` follow the `-api-auth` setting (`BEAMDROP_API_AUTH`). The binary defaults to `-api-auth=true`. The bundled `docker-compose.yml` sets `BEAMDROP_API_AUTH` to `false` unless you override it, so set `BEAMDROP_API_AUTH=true` when you deploy with it. See [Docker](/operations/docker).
+
+### Password-protected instances
+
+When the web UI password is set (`-p` / `BEAMDROP_PASSWORD`), the session middleware runs before the MCP route. `/api/mcp` is not on its list of public routes, so the middleware requires a valid session token. It reads `Authorization: Bearer ...` as a session JWT. An API key header is not a session JWT, so an HMAC-signed MCP request gets `401 Authentication required`.
+
+<Callout title="MCP and the UI password">
+  On a server started with `-p`, MCP clients that send API key headers get `401` from `/api/mcp`. The dashboard's MCP page still works, because the browser sends the session cookie with its `GET` request.
+</Callout>
+
+## Try it with curl
+
+This signs a `tools/list` call with a key's access key ID and secret:
+
+```bash
+ACCESS_KEY="BDK_xxxxxxxxxxxxxxxx"
+SECRET="sk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+URL="https://files.example.com/api/mcp"
+
+TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+SIG=$(printf 'POST\n/api/mcp\n%s' "$TS" \
+  | openssl dgst -sha256 -hmac "$SECRET" -binary | base64)
+
+curl -s -X POST "$URL" \
+  -H "Authorization: Bearer $ACCESS_KEY:$SIG" \
+  -H "X-Beamdrop-Date: $TS" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+A typical session sends `initialize`, then the `notifications/initialized` notification, then `tools/list` and `tools/call`:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}
+```
+
+The `initialize` result advertises the `tools` capability and includes this instruction string: "Beamdrop MCP server. Provides tools for managing buckets, objects, presigned URLs, and API keys on this Beamdrop instance."
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_buckets","arguments":{}}}
+```
+
+## Connect a client
+
+The dashboard has an **MCP server** page. It shows whether the endpoint responds, the endpoint URL for the current host, the protocol version and transport, the tool list, and a config snippet you can copy. It also links to the API keys page and to `/llms.txt`.
+
+The page suggests adding this to `claude_desktop_config.json` or your MCP client's settings, with the placeholder headers replaced by an API key and its HMAC signature:
+
+```json
+{
+  "mcpServers": {
+    "beamdrop": {
+      "url": "https://files.example.com/api/mcp",
+      "headers": {
+        "Authorization": "Bearer BDK_your_key:signature",
+        "X-Beamdrop-Date": "ISO-8601-timestamp"
+      }
+    }
+  }
+}
+```
+
+Keep the [signature expiry](#signatures-expire) and [password](#password-protected-instances) limits in mind. A static header value only works for 15 minutes after the timestamp it was signed with. The repository does not include instructions for other clients.
+
+<Cards>
+  <Card title="Tools" href="/mcp/tools" description="All 16 tools with their input parameters and results." />
+  <Card title="llms.txt" href="/mcp/llms-txt" description="Plain-text overview of Beamdrop for language models." />
+  <Card title="Authentication" href="/api/authentication" description="How to sign requests with an API key." />
+</Cards>

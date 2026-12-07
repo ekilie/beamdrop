@@ -1,0 +1,228 @@
+---
+title: Monitoring
+description: Health probes, Prometheus metrics, the bundled Grafana dashboard and structured logs for watching a Beamdrop server.
+---
+
+Beamdrop exposes Kubernetes-style health probes, a Prometheus `/metrics` endpoint and structured JSON logs. None of this needs an external agent.
+
+## Health endpoints
+
+| Endpoint | Checks | Status codes |
+| --- | --- | --- |
+| `GET /health` | Process, startup, database, storage, runtime | `200` if all pass, `503` otherwise |
+| `GET /health/live` | Process is running (no I/O) | Always `200` |
+| `GET /health/ready` | Database ping and shared directory readable; runtime reported | `200` or `503` |
+| `GET /health/startup` | Server initialisation has finished | `503` until startup completes, then `200` |
+| `GET /ready` | Legacy alias of `/health/ready` | `200` or `503` |
+
+All of them:
+
+- need no authentication, even with a UI password set
+- accept `GET` only (`405` otherwise)
+- send `Cache-Control: no-cache, no-store, must-revalidate`
+- return the same JSON envelope
+
+```json
+{
+  "status": "healthy",
+  "service": "beamdrop",
+  "version": "1.0.0",
+  "timestamp": "2026-01-01T00:00:00Z",
+  "components": {
+    "process": { "status": "ok", "message": "running" },
+    "startup": { "status": "ok", "message": "initialisation complete" },
+    "database": { "status": "ok", "message": "connected", "latency": "1.23ms" },
+    "storage": { "status": "ok", "message": "accessible", "latency": "45µs" },
+    "runtime": { "status": "ok", "message": "8.2MB heap, 12 goroutines" }
+  }
+}
+```
+
+`status` is `healthy` or `unhealthy`. A component's `status` is `ok` or `unavailable`. On failure, the component's `message` describes the error.
+
+The storage check confirms the shared directory exists, is a directory and can be listed. It does not test that it is writable.
+
+### Kubernetes probes
+
+```yaml
+livenessProbe:
+  httpGet:
+    path: /health/live
+    port: 7777
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /health/ready
+    port: 7777
+  initialDelaySeconds: 10
+  periodSeconds: 15
+  failureThreshold: 3
+
+startupProbe:
+  httpGet:
+    path: /health/startup
+    port: 7777
+  failureThreshold: 30
+  periodSeconds: 2
+```
+
+The Docker image's `HEALTHCHECK` uses `/health/live`. See [Docker](/operations/docker).
+
+## Prometheus metrics
+
+`GET /metrics` serves metrics in Prometheus text format, with no authentication. Besides the standard Go and process collectors, Beamdrop registers:
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `beamdrop_requests_total` | counter | `method`, `path`, `status` | HTTP requests |
+| `beamdrop_request_duration_seconds` | histogram | `method`, `path`, `status` | Request latency. Buckets from 5 ms to 10 s. |
+| `beamdrop_auth_failures_total` | counter | `reason` | Authentication failures: `invalid_password`, `invalid_token`, `expired_token`, `missing_token` |
+| `beamdrop_uploads_total` | counter | | Completed uploads |
+| `beamdrop_downloads_total` | counter | | Completed downloads |
+| `beamdrop_upload_size_bytes` | histogram | | Upload sizes. Exponential buckets from 1 KiB. |
+| `beamdrop_storage_bytes` | gauge | | Bytes used by stored files |
+| `beamdrop_objects_total` | gauge | | Number of stored files |
+| `beamdrop_active_connections` | gauge | | In-flight HTTP requests |
+| `beamdrop_storage_free_bytes` | gauge | | Free space on the shared directory's filesystem |
+| `beamdrop_storage_total_bytes` | gauge | | Capacity of that filesystem |
+| `beamdrop_goroutines_count` | gauge | | Current goroutines |
+
+A background collector refreshes the storage, object and goroutine gauges every 15 seconds. Request metrics are recorded by middleware on every request.
+
+To keep label cardinality bounded, the `path` label is normalised. Known routes are kept as is. `/assets/...`, `/static/...` and `/share/...` collapse to `<prefix>{file}`, `/api/shares/access/<id>` to `/api/shares/access/{id}`, and anything under `/api/v1/buckets/` to `/api/v1/buckets/{bucket}`. Other paths are recorded unchanged.
+
+<Callout title="Restrict /metrics">
+  `/metrics` is served without a session and includes request paths, auth failure counts and disk usage. On a public deployment, block `/metrics` at the reverse proxy or allow only your Prometheus server's address.
+</Callout>
+
+### Scrape config
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: beamdrop
+    static_configs:
+      - targets: ["localhost:7777"]
+```
+
+### Alerting rules
+
+```yaml
+# beamdrop-alerts.yml
+groups:
+  - name: beamdrop
+    rules:
+      - alert: BeamdropDown
+        expr: up{job="beamdrop"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Beamdrop instance is down"
+
+      - alert: BeamdropHighErrorRate
+        expr: |
+          rate(beamdrop_requests_total{status=~"5.."}[5m])
+            / rate(beamdrop_requests_total[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Beamdrop error rate > 5%"
+
+      - alert: BeamdropDiskAlmostFull
+        expr: |
+          beamdrop_storage_free_bytes / beamdrop_storage_total_bytes < 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Beamdrop storage less than 10% free"
+
+      - alert: BeamdropHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            rate(beamdrop_request_duration_seconds_bucket[5m])
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Beamdrop p95 latency > 2s"
+```
+
+## Grafana dashboard
+
+The repository includes a dashboard at `docs/grafana-dashboard.json`. To import it:
+
+1. In Grafana, open **Dashboards**, then **Import**.
+2. Choose **Upload JSON file** and select `docs/grafana-dashboard.json`.
+3. Pick your Prometheus data source.
+4. Click **Import**.
+
+It has these rows:
+
+| Row | Panels |
+| --- | --- |
+| Overview | Request rate, active connections, total objects, storage used %, storage used, goroutines |
+| HTTP Traffic | Request rate by path, request rate by status code, latency p50 / p95 / p99, active connections |
+| Uploads & Downloads | Upload and download rate, upload size p50 / p95 |
+| Storage | Disk space used vs free, object count |
+| Security | Auth failures by reason, 4xx and 5xx error rate |
+| Runtime | Goroutine count, Go process memory |
+
+The memory panel queries `process_resident_memory_bytes{job="beamdrop"}` and `go_memstats_alloc_bytes{job="beamdrop"}`, so name the scrape job `beamdrop`.
+
+## Logs
+
+Beamdrop logs through Go's `log/slog` to two places:
+
+- **Terminal:** coloured, human-readable lines on stdout. Under systemd they go to the journal. In Docker they go to the container log.
+- **File:** structured JSON at `<dir>/.beamdrop/beamdrop.log`, with source locations.
+
+```json
+{
+  "time": "2026-02-16T11:03:13.973+03:00",
+  "level": "INFO",
+  "source": { "function": "main.main", "file": "cmd/beam/main.go", "line": 65 },
+  "msg": "Starting beamdrop application"
+}
+```
+
+Set the level with `-log-level` or `BEAMDROP_LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`). Every response carries an `X-Request-ID` header, which you can use to find the matching log entries.
+
+```bash
+# systemd
+journalctl -u beamdrop -f
+
+# Docker Compose
+docker compose logs -f beamdrop
+
+# Errors only, from the JSON log
+tail -f /var/lib/beamdrop/.beamdrop/beamdrop.log | jq 'select(.level=="ERROR")'
+```
+
+To ship the JSON log to Loki with Promtail:
+
+```yaml
+# promtail-config.yaml
+scrape_configs:
+  - job_name: beamdrop
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: beamdrop
+          __path__: /var/lib/beamdrop/.beamdrop/beamdrop.log
+    pipeline_stages:
+      - json:
+          expressions:
+            level: level
+            msg: msg
+      - labels:
+          level:
+```
+
+The web UI also has a logs view, backed by `/api/logs`, and a usage dashboard fed by `/stats` and the `/ws/stats` WebSocket. These need a UI session when a password is set. `-disable-system-stats` hides the host's disk, memory and CPU figures from that dashboard.

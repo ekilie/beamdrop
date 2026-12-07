@@ -1,0 +1,296 @@
+---
+title: Deployment
+description: Run Beamdrop on a Linux server as a systemd service behind a reverse proxy with TLS and a firewall.
+---
+
+This page covers a production install of the release binary on a Linux VPS (Ubuntu or Debian recommended). For containers, see [Docker](/operations/docker).
+
+You need:
+
+- A Linux server and a user with `sudo`
+- `curl` (or `wget`) and `tar`
+- Port 7777 for Beamdrop, plus 80 and 443 if you use a reverse proxy
+
+## Install and run as a service
+
+<Steps>
+<Step>
+
+### Download the binary
+
+Check the architecture: `x86_64` means AMD64, `aarch64` means ARM64.
+
+```bash
+uname -m
+```
+
+Download the matching release archive and unpack it into `/usr/local/bin`:
+
+```bash
+# AMD64
+curl -L https://github.com/ekilie/beamdrop/releases/latest/download/beamdrop-linux-amd64.tar.gz \
+  -o beamdrop.tar.gz
+
+# ARM64
+curl -L https://github.com/ekilie/beamdrop/releases/latest/download/beamdrop-linux-arm64.tar.gz \
+  -o beamdrop.tar.gz
+
+sudo tar -C /usr/local/bin -xzf beamdrop.tar.gz
+rm beamdrop.tar.gz
+beamdrop -v
+```
+
+The install script in the repository does the same thing: `curl -fsSL https://raw.githubusercontent.com/ekilie/beamdrop/main/docs/install.sh | sh`. See [Installation](/getting-started/installation).
+
+</Step>
+<Step>
+
+### Create a service user and data directory
+
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin beamdrop
+sudo mkdir -p /var/lib/beamdrop
+sudo chown beamdrop:beamdrop /var/lib/beamdrop
+```
+
+`/var/lib/beamdrop` becomes the shared directory. Files, buckets, the SQLite database, the log file and the persisted JWT secret all live under it.
+
+</Step>
+<Step>
+
+### Put secrets in an environment file
+
+```bash
+sudo mkdir -p /etc/beamdrop
+sudo tee /etc/beamdrop/beamdrop.env > /dev/null <<'EOF'
+BEAMDROP_PASSWORD=change-me-strong-password
+BEAMDROP_API_AUTH=true
+BEAMDROP_PORT=7777
+EOF
+sudo chmod 600 /etc/beamdrop/beamdrop.env
+sudo chown root:root /etc/beamdrop/beamdrop.env
+```
+
+Every flag has a `BEAMDROP_*` environment variable. A flag given on the command line overrides its variable. See [Configuration](/getting-started/configuration).
+
+</Step>
+<Step>
+
+### Create the systemd unit
+
+```bash
+sudo tee /etc/systemd/system/beamdrop.service > /dev/null <<'EOF'
+[Unit]
+Description=Beamdrop File Server
+Documentation=https://github.com/ekilie/beamdrop
+After=network.target
+
+[Service]
+User=beamdrop
+Group=beamdrop
+WorkingDirectory=/var/lib/beamdrop
+
+ExecStart=/usr/local/bin/beamdrop \
+  -dir /var/lib/beamdrop \
+  -db-path /var/lib/beamdrop/.beamdrop/beamdrop.db \
+  -log-level info \
+  -rate-limit 100
+
+# Environment overrides: keep secrets here, not in command flags
+EnvironmentFile=-/etc/beamdrop/beamdrop.env
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/beamdrop
+
+[Install]
+WantedBy=multi-user.target
+EOF
+```
+
+Keep the password in the environment file rather than in `ExecStart` with `-p`. Values in `ExecStart` show up in `systemctl status` and the process list.
+
+</Step>
+<Step>
+
+### Start the service
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now beamdrop
+sudo systemctl status beamdrop
+journalctl -u beamdrop -f
+```
+
+Check it answers:
+
+```bash
+curl http://localhost:7777/health/live
+```
+
+</Step>
+</Steps>
+
+<Callout type="warn" title="Port fallback">
+  If the requested port is in use, Beamdrop does not exit. It logs `Port not available, falling back` and listens on the first free port from a built-in list (7777, 8080, 8888, 9000, ...). A reverse proxy pointed at 7777 then gets connection errors. Check the startup log for the actual URL.
+</Callout>
+
+### Service commands
+
+```bash
+sudo systemctl start beamdrop
+sudo systemctl stop beamdrop
+sudo systemctl restart beamdrop
+sudo systemctl status beamdrop
+journalctl -u beamdrop -f
+```
+
+On shutdown Beamdrop waits up to `-shutdown-timeout` (default `30s`) for in-flight requests. Keep `TimeoutStopSec` at least that long.
+
+## Reverse proxy and TLS
+
+Put a reverse proxy in front for TLS and a domain name. Beamdrop can also terminate TLS itself; see [Built-in TLS](#built-in-tls).
+
+<Tabs items={['Caddy', 'Nginx']}>
+<Tab value="Caddy">
+
+The repository's `Caddyfile` is written for Docker Compose, where the upstream is `beamdrop:7777`. On a VPS, point it at the local port instead. Caddy gets and renews a Let's Encrypt certificate for the domain automatically.
+
+```text
+files.example.com {
+	reverse_proxy 127.0.0.1:7777
+
+	encode gzip zstd
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+```
+
+The repository's `Caddyfile` also sets `X-Frame-Options "DENY"`. This snippet leaves that out because Beamdrop already sends `X-Frame-Options: DENY` itself.
+
+For large uploads, raise the body size and timeouts:
+
+```text
+files.example.com {
+	request_body {
+		max_size 10GB
+	}
+	reverse_proxy 127.0.0.1:7777 {
+		transport http {
+			read_timeout  600s
+			write_timeout 600s
+		}
+	}
+}
+```
+
+</Tab>
+<Tab value="Nginx">
+
+```nginx
+# /etc/nginx/sites-available/beamdrop
+server {
+    listen 80;
+    server_name files.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name files.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/files.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/files.example.com/privkey.pem;
+
+    # Large uploads
+    client_max_body_size 10G;
+    proxy_request_buffering off;
+    proxy_send_timeout 600s;
+
+    # WebSocket support is required for /ws/stats
+    location / {
+        proxy_pass         http://127.0.0.1:7777;
+        proxy_http_version 1.1;
+        proxy_set_header   Upgrade $http_upgrade;
+        proxy_set_header   Connection "upgrade";
+        proxy_set_header   Host $host;
+        proxy_set_header   X-Real-IP $remote_addr;
+        proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+        proxy_read_timeout 600s;
+    }
+}
+```
+
+```bash
+sudo ln -s /etc/nginx/sites-available/beamdrop /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d files.example.com
+```
+
+</Tab>
+</Tabs>
+
+### Tell Beamdrop about the proxy
+
+Behind a proxy, every request comes from the proxy's address. Beamdrop reads the client address from `X-Forwarded-For` and `X-Real-IP` only when the connection comes from an address in `-trusted-proxies` (`BEAMDROP_TRUSTED_PROXIES`). Set it to the proxy's address so rate limiting applies per client:
+
+```bash
+# in /etc/beamdrop/beamdrop.env
+BEAMDROP_TRUSTED_PROXIES=127.0.0.1/32
+```
+
+If a CDN such as Cloudflare injects scripts or rewrites cookies, the Content-Security-Policy header or CSRF check can break the UI. The flags `-disable-csp` and `-disable-csrf` (`BEAMDROP_DISABLE_CSP`, `BEAMDROP_DISABLE_CSRF`) turn them off. Only use them behind a proxy that provides equivalent protection. See [Security](/operations/security).
+
+### Built-in TLS
+
+Beamdrop can serve HTTPS directly from a PEM certificate and key. With TLS on, it also sends `Strict-Transport-Security`.
+
+```bash
+beamdrop -dir /var/lib/beamdrop -tls-cert /etc/beamdrop/cert.pem -tls-key /etc/beamdrop/key.pem
+```
+
+For testing, generate a self-signed certificate:
+
+```bash
+openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes \
+  -subj "/C=US/ST=State/L=City/O=Org/CN=localhost"
+```
+
+## Firewall
+
+Once the proxy is working, close direct access to the Beamdrop port and open only HTTP and HTTPS:
+
+```bash
+sudo ufw delete allow 7777
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+```
+
+`/metrics` and the `/health` endpoints are served without a session. On a public proxy, block or restrict `/metrics` there. See [Monitoring](/operations/monitoring).
+
+## Production checklist
+
+- Set a strong UI password (`BEAMDROP_PASSWORD`).
+- Keep API key authentication on. `-api-auth` defaults to `true`; do not set `BEAMDROP_API_AUTH=false` on a reachable server.
+- Terminate TLS at the proxy or with `-tls-cert` and `-tls-key`.
+- Set `BEAMDROP_TRUSTED_PROXIES` to the proxy's address.
+- Set `BEAMDROP_MAX_STORAGE` (e.g. `10GB`) to cap disk use, and `BEAMDROP_MAX_UPLOAD_SIZE` if you want an upload size limit below the default 5 GB.
+- Keep rate limiting on. `BEAMDROP_RATE_LIMIT` defaults to 100 requests per minute per IP.
+- Set up [backups](/operations/runbook#backup-and-restore).

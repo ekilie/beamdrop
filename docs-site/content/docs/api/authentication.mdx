@@ -1,0 +1,262 @@
+---
+title: Authentication
+description: Sign every API request with an API key using HMAC-SHA256.
+---
+
+Every request to `/api/v1/buckets`, `/api/v1/presign` and `/api/v1/webhooks` carries two headers, signed with an API key's secret using HMAC-SHA256:
+
+```http
+Authorization: Bearer <ACCESS_KEY_ID>:<SIGNATURE>
+X-Beamdrop-Date: <RFC3339_TIMESTAMP>
+```
+
+There is no session, token exchange or login step. Each request is signed on its own.
+
+## API keys
+
+An API key is a pair:
+
+| Part | Format | Example |
+| --- | --- | --- |
+| Access key ID | `BDK_` followed by 16 hex characters | `BDK_a1b2c3d4e5f6a7b8` |
+| Secret key | `sk_` followed by 40 hex characters | `sk_0123456789abcdef0123456789abcdef01234567` |
+
+Create keys on the **API keys** page of the web UI or with [`POST /api/v1/keys`](/api/api-keys). The access key ID is public and goes in the `Authorization` header. The secret never leaves your code; it is only used as the HMAC key.
+
+<Callout type="warn" title="The secret is shown once">
+The secret key is returned only in the response that creates the key. Beamdrop stores it encrypted (AES-256-GCM) and never returns it again. If you lose it, delete the key and create a new one.
+</Callout>
+
+## Signing a request
+
+<Steps>
+<Step>
+
+### Build the string to sign
+
+Join three values with a single newline (`\n`), with no trailing newline:
+
+```text
+METHOD\nPATH\nTIMESTAMP
+```
+
+- `METHOD` is the HTTP method in upper case, exactly as sent: `GET`, `PUT`, `POST`, `DELETE`, `HEAD`, `PATCH`.
+- `PATH` is the URL path only: no scheme, host or query string. For `GET /api/v1/buckets/my-bucket?prefix=a` the path is `/api/v1/buckets/my-bucket`.
+- `TIMESTAMP` is the same string you send in `X-Beamdrop-Date`.
+
+</Step>
+<Step>
+
+### Compute the HMAC
+
+Compute HMAC-SHA256 of that string, using the full secret key (including the `sk_` prefix) as the key.
+
+</Step>
+<Step>
+
+### Encode the digest
+
+Base64-encode the 32-byte digest with the standard alphabet and padding (`+`, `/`, `=`). That string is the signature.
+
+</Step>
+<Step>
+
+### Send the headers
+
+```http
+Authorization: Bearer BDK_a1b2c3d4e5f6a7b8:<signature>
+X-Beamdrop-Date: <timestamp>
+```
+
+</Step>
+</Steps>
+
+### Worked example
+
+With the secret `sk_0123456789abcdef0123456789abcdef01234567`, a request for `GET /api/v1/buckets` at `2026-05-14T10:00:00Z` signs this string:
+
+```text
+GET
+/api/v1/buckets
+2026-05-14T10:00:00Z
+```
+
+and produces:
+
+```http
+Authorization: Bearer BDK_a1b2c3d4e5f6a7b8:kr5tApBG/C/nJqEpLA4JhM7NiyH1yrK081shxQeClvI=
+X-Beamdrop-Date: 2026-05-14T10:00:00Z
+```
+
+Use this to check your own implementation: same inputs must give the same signature.
+
+## Signing examples
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python', 'Go']}>
+<Tab value="curl">
+
+```bash
+METHOD=GET
+REQ_PATH=/api/v1/buckets   # path only, no query string
+DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+SIGNATURE=$(printf '%s\n%s\n%s' "$METHOD" "$REQ_PATH" "$DATE" \
+  | openssl dgst -sha256 -hmac "$SECRET_KEY" -binary | base64)
+
+curl "http://localhost:7777$REQ_PATH" \
+  -H "Authorization: Bearer $ACCESS_KEY_ID:$SIGNATURE" \
+  -H "X-Beamdrop-Date: $DATE"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+import { createHmac } from "node:crypto";
+
+const method = "GET";
+const path = "/api/v1/buckets"; // path only, no query string
+const date = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+
+const signature = createHmac("sha256", SECRET_KEY)
+  .update(`${method}\n${path}\n${date}`)
+  .digest("base64");
+
+const res = await fetch(`http://localhost:7777${path}`, {
+  headers: {
+    Authorization: `Bearer ${ACCESS_KEY_ID}:${signature}`,
+    "X-Beamdrop-Date": date,
+  },
+});
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+import base64
+import hashlib
+import hmac
+from datetime import datetime, timezone
+
+import requests
+
+method = "GET"
+path = "/api/v1/buckets"  # path only, no query string
+date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+message = f"{method}\n{path}\n{date}".encode()
+signature = base64.b64encode(
+    hmac.new(SECRET_KEY.encode(), message, hashlib.sha256).digest()
+).decode()
+
+res = requests.get(
+    f"http://localhost:7777{path}",
+    headers={
+        "Authorization": f"Bearer {ACCESS_KEY_ID}:{signature}",
+        "X-Beamdrop-Date": date,
+    },
+)
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+func sign(req *http.Request, accessKeyID, secretKey string) {
+	date := time.Now().UTC().Format(time.RFC3339)
+	message := fmt.Sprintf("%s\n%s\n%s", req.Method, req.URL.Path, date)
+
+	mac := hmac.New(sha256.New, []byte(secretKey))
+	mac.Write([]byte(message))
+	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+
+	req.Header.Set("Authorization", "Bearer "+accessKeyID+":"+signature)
+	req.Header.Set("X-Beamdrop-Date", date)
+}
+```
+
+The Go client in `pkg/client` does this for you.
+
+</Tab>
+</Tabs>
+
+Sign each request right before sending it, and sign the method and path of that request. A signature for `PUT /api/v1/buckets/a/b.txt` is not valid for `GET` on the same path.
+
+## Details that break signatures
+
+- **Query strings.** Leave them out of the signed path. They are not part of the signature.
+- **Trailing slashes.** `/api/v1/presign` and `/api/v1/presign/` are different strings. Sign the path you send.
+- **Encoded characters.** The server compares against the decoded path. For a key such as `my file.txt`, send `/api/v1/buckets/docs/my%20file.txt` but sign `/api/v1/buckets/docs/my file.txt`.
+- **Timestamp format.** Use RFC 3339. `2026-05-14T10:00:00Z` is the safest form; fractional seconds and numeric offsets (`+02:00`) are also accepted. JavaScript's `toISOString()` output works as is, but the examples strip the milliseconds for readability.
+
+### Clock skew
+
+<Callout type="warn" title="Keep clocks in sync">
+The timestamp must be within 15 minutes of the server's clock, in either direction. Requests outside that window fail with `401 TOKEN_EXPIRED` ("Request timestamp is too old or in the future"). Run NTP on both the client and the server.
+</Callout>
+
+## What the server checks
+
+The checks run in this order. The first failure ends the request.
+
+| Check | Status | Code | Message |
+| --- | --- | --- | --- |
+| `Authorization` header present | 401 | `UNAUTHORIZED` | Missing Authorization header |
+| Header starts with `Bearer ` | 401 | `UNAUTHORIZED` | Invalid Authorization header format |
+| Credentials contain `:` | 401 | `UNAUTHORIZED` | Invalid credentials format |
+| `X-Beamdrop-Date` present | 401 | `UNAUTHORIZED` | Missing X-Beamdrop-Date header |
+| Timestamp parses and is within 15 minutes | 401 | `TOKEN_EXPIRED` | Request timestamp is too old or in the future |
+| Access key exists, is not disabled and has not expired | 401 | `INVALID_API_KEY` | Invalid API key |
+| Signature matches | 403 | `FORBIDDEN` | Invalid signature |
+| Key permissions allow the method | 403 | `FORBIDDEN` | API key does not have permission for this operation |
+| Bucket scope allows the request | 403 | `FORBIDDEN` | API key is restricted to a specific bucket / API key is not allowed for this bucket |
+| Scoped key on `POST /api/v1/presign`: body is valid JSON | 400 | `INVALID_REQUEST` | Invalid request body |
+
+A successful request also updates the key's `lastUsedAt` in the background.
+
+A request with a `token` query parameter skips these header checks and is verified as a [client-side signed URL](/api/presigned-urls#client-side-signed-urls) instead; if that fails, the response is `403 FORBIDDEN` ("Invalid or expired presigned URL").
+
+## Permissions and bucket scope
+
+Each key has a permission set and an optional bucket scope, chosen when the key is created.
+
+| Permission | Allowed methods |
+| --- | --- |
+| `read` | `GET`, `HEAD`, `OPTIONS` |
+| `write` | `POST`, `PUT`, `PATCH`, `DELETE` |
+| `read,write` (default) | All of the above |
+
+A key with a `bucketScope` can only act on that bucket. The server reads the bucket from the path for `/api/v1/buckets/{bucket}/...` requests, and from the JSON `bucket` field for `POST /api/v1/presign`. Any other request from a scoped key is refused with `403`, including `GET /api/v1/buckets`, `GET /api/v1/presign` and the webhook endpoints, because they do not name a single bucket.
+
+## Endpoints that do not use HMAC signing
+
+| Path | How it is protected |
+| --- | --- |
+| `/api/v1/keys` | Not HMAC signed. Uses the web UI login session when the server runs with a password (`-p`). See [API keys](/api/api-keys). |
+| `/dl/{token}` | Public. The unguessable token is the credential. See [Presigned URLs](/api/presigned-urls). |
+| `/api/v1/buckets/{bucket}/{key}?token=...` | A query-string presigned token replaces the headers. See [Presigned URLs](/api/presigned-urls#client-side-signed-urls). |
+| `/api/webhooks` | The dashboard's copy of the webhook API, protected by the web UI login. |
+
+When the server is started with a password (`-p`), `/api/v1/buckets` and `/api/v1/presign` are exempt from the web login and rely on HMAC alone. `/api/v1/webhooks` is not exempt, so with a password set it needs both a signed request and a logged-in session cookie (`beamdrop_token`).
+
+## Disabling API authentication
+
+Start the server with `-api-auth=false` (or `BEAMDROP_API_AUTH=false`) and the signing headers are no longer required on `/api/v1/buckets`, `/api/v1/presign`, `/api/v1/webhooks` and `POST /api/mcp`. Use this only for local development; keep `-api-auth` on (the default) for any server others can reach. See [Configuration](/getting-started/configuration).
+
+## Security notes
+
+- Serve the API over HTTPS (`-tls-cert` and `-tls-key`, or a TLS-terminating reverse proxy); see [Security](/operations/security).
+- Use the narrowest key that works: `read` for download-only services, a `bucketScope` for anything that only touches one bucket, and an expiry for temporary access.
+- Deleting a key stops all requests signed with it immediately, along with any client-side presigned URLs it signed.

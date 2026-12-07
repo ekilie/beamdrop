@@ -1,0 +1,4 @@
+{
+  "title": "MCP server",
+  "pages": ["index", "tools", "llms-txt"]
+}

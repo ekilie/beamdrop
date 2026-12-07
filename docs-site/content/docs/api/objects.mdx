@@ -1,0 +1,339 @@
+---
+title: Objects
+description: Upload, download, inspect and delete files stored in a bucket.
+---
+
+An object is a file inside a bucket, addressed by a key. Keys may contain `/`, so `photos/2026/img.jpg` is a single key; Beamdrop stores it as nested directories inside the bucket.
+
+The examples use the `BASE` variable and `sign` helpers defined in the [quick start](/api#quick-start).
+
+## Object keys
+
+A key must:
+
+- be 1 to 1024 bytes long;
+- not start with `/`;
+- not contain `..`.
+
+Invalid keys fail with `400 INVALID_OBJECT_KEY`. Remember to sign the decoded path: for a key with a space, request `.../my%20file.txt` but sign `.../my file.txt` (see [Authentication](/api/authentication#details-that-break-signatures)).
+
+## Upload an object
+
+```http
+PUT /api/v1/buckets/{bucket}/{key}
+```
+
+Send the raw file bytes as the request body. The bucket must already exist; missing parent "folders" in the key are created. If the key already exists, the object is replaced. The upload is written to a temporary file, synced and renamed into place, so readers never see a partial object.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign PUT /api/v1/buckets/my-bucket/photos/img.jpg
+curl -X PUT "$BASE/api/v1/buckets/my-bucket/photos/img.jpg" \
+  -H "$AUTH" -H "$DATE_HEADER" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @img.jpg
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+import { readFile } from "node:fs/promises";
+
+const path = "/api/v1/buckets/my-bucket/photos/img.jpg";
+const res = await fetch(BASE + path, {
+  method: "PUT",
+  headers: { ...sign("PUT", path), "Content-Type": "application/octet-stream" },
+  body: await readFile("img.jpg"), // or a File / Blob in the browser
+});
+const data = await res.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+path = "/api/v1/buckets/my-bucket/photos/img.jpg"
+with open("img.jpg", "rb") as f:
+    res = requests.put(BASE + path, headers=sign("PUT", path), data=f)
+print(res.json())
+```
+
+</Tab>
+</Tabs>
+
+**Response** `200 OK`
+
+```json
+{
+  "bucket": "my-bucket",
+  "key": "photos/img.jpg",
+  "etag": "d41d8cd98f00b204e9800998ecf8427e",
+  "size": 102400,
+  "url": "/api/v1/buckets/my-bucket/photos/img.jpg"
+}
+```
+
+The `etag` is the MD5 hex digest of the content. It is also returned in the `ETag` response header, in quotes.
+
+The request's `Content-Type` is not stored. When the object is served, its type is derived from the key's file extension.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `INVALID_OBJECT_KEY` | The key breaks the key rules |
+| 404 | `BUCKET_NOT_FOUND` | The bucket does not exist |
+| 423 | `OBJECT_LOCKED` | Another operation holds the object's lock; retry |
+| 500 | `WRITE_FAILED` | The file could not be written |
+| 507 | `STORAGE_FULL` | The server's `-max-storage` limit has been reached |
+
+A successful upload emits a `beamdrop.object.created` [webhook](/api/webhooks) event, for new objects and replacements alike. `PUT` requests count against the upload rate-limit tier (10 per minute by default).
+
+### Multipart form upload
+
+```http
+POST /api/v1/buckets/{bucket}/{key}
+```
+
+The same upload as a `multipart/form-data` request, for clients that only produce forms. Put the file in a form field named `file`. The key in the URL is used; the uploaded file name is ignored. The response is identical to `PUT`. A request without a `file` field fails with `400 MISSING_FIELD`.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign POST /api/v1/buckets/my-bucket/docs/report.pdf
+curl -X POST "$BASE/api/v1/buckets/my-bucket/docs/report.pdf" \
+  -H "$AUTH" -H "$DATE_HEADER" \
+  -F "file=@report.pdf"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const path = "/api/v1/buckets/my-bucket/docs/report.pdf";
+const form = new FormData();
+form.append("file", fileBlob, "report.pdf");
+
+const res = await fetch(BASE + path, {
+  method: "POST",
+  headers: sign("POST", path),
+  body: form,
+});
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+path = "/api/v1/buckets/my-bucket/docs/report.pdf"
+with open("report.pdf", "rb") as f:
+    res = requests.post(BASE + path, headers=sign("POST", path), files={"file": f})
+print(res.json())
+```
+
+</Tab>
+</Tabs>
+
+The form is parsed with Go's `ParseMultipartForm` using a 10 GiB in-memory limit; parts beyond that are written to temporary files.
+
+## Download an object
+
+```http
+GET /api/v1/buckets/{bucket}/{key}
+```
+
+Returns the raw file bytes.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign GET /api/v1/buckets/my-bucket/photos/img.jpg
+curl "$BASE/api/v1/buckets/my-bucket/photos/img.jpg" \
+  -H "$AUTH" -H "$DATE_HEADER" -o img.jpg
+
+# First kilobyte only
+sign GET /api/v1/buckets/my-bucket/photos/img.jpg
+curl "$BASE/api/v1/buckets/my-bucket/photos/img.jpg" \
+  -H "$AUTH" -H "$DATE_HEADER" -H "Range: bytes=0-1023" -o head.bin
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const path = "/api/v1/buckets/my-bucket/photos/img.jpg";
+const res = await fetch(BASE + path, { headers: sign("GET", path) });
+const blob = await res.blob();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+path = "/api/v1/buckets/my-bucket/photos/img.jpg"
+res = requests.get(BASE + path, headers=sign("GET", path))
+open("img.jpg", "wb").write(res.content)
+```
+
+</Tab>
+</Tabs>
+
+**Response** `200 OK` (or `206 Partial Content` for a range request) with these headers:
+
+| Header | Value |
+| --- | --- |
+| `Content-Type` | Derived from the key's extension, `application/octet-stream` if unknown |
+| `Content-Length` | Size in bytes |
+| `Last-Modified` | Modification time, HTTP date format |
+| `ETag` | Quoted MD5 of the content |
+| `Accept-Ranges` | `bytes` |
+
+Range requests (`Range: bytes=...`) and conditional requests (`If-None-Match`, `If-Modified-Since`) are supported.
+
+No `Content-Disposition` header is set.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `INVALID_OBJECT_KEY` | The key breaks the key rules |
+| 404 | `BUCKET_NOT_FOUND` | The bucket does not exist |
+| 404 | `OBJECT_NOT_FOUND` | The object does not exist |
+| 423 | `OBJECT_LOCKED` | The object is being written; retry |
+| 500 | `READ_FAILED` | The file could not be read |
+
+## Get object metadata
+
+```http
+HEAD /api/v1/buckets/{bucket}/{key}
+```
+
+Returns the same headers as a download, with no body. Use it to check that an object exists or to read its size and ETag without transferring it.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign HEAD /api/v1/buckets/my-bucket/photos/img.jpg
+curl -I "$BASE/api/v1/buckets/my-bucket/photos/img.jpg" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const path = "/api/v1/buckets/my-bucket/photos/img.jpg";
+const res = await fetch(BASE + path, { method: "HEAD", headers: sign("HEAD", path) });
+console.log(res.headers.get("Content-Length"), res.headers.get("ETag"));
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+path = "/api/v1/buckets/my-bucket/photos/img.jpg"
+res = requests.head(BASE + path, headers=sign("HEAD", path))
+print(res.headers["Content-Length"], res.headers["ETag"])
+```
+
+</Tab>
+</Tabs>
+
+**Response** `200 OK`
+
+```http
+HTTP/1.1 200 OK
+Content-Type: image/jpeg
+Content-Length: 102400
+Last-Modified: Wed, 14 May 2026 10:00:00 GMT
+ETag: "d41d8cd98f00b204e9800998ecf8427e"
+```
+
+Failures carry no body either: `404` if the bucket or object does not exist, `423` if the object is locked, `500` otherwise.
+
+## Delete an object
+
+```http
+DELETE /api/v1/buckets/{bucket}/{key}
+```
+
+Permanently deletes the object. It does not go to the web UI's trash.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+sign DELETE /api/v1/buckets/my-bucket/photos/img.jpg
+curl -X DELETE "$BASE/api/v1/buckets/my-bucket/photos/img.jpg" -H "$AUTH" -H "$DATE_HEADER"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const path = "/api/v1/buckets/my-bucket/photos/img.jpg";
+const res = await fetch(BASE + path, { method: "DELETE", headers: sign("DELETE", path) });
+console.log(res.status); // 204
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+path = "/api/v1/buckets/my-bucket/photos/img.jpg"
+res = requests.delete(BASE + path, headers=sign("DELETE", path))
+print(res.status_code)  # 204
+```
+
+</Tab>
+</Tabs>
+
+**Response** `204 No Content`
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `INVALID_OBJECT_KEY` | The key breaks the key rules |
+| 404 | `BUCKET_NOT_FOUND` | The bucket does not exist |
+| 404 | `OBJECT_NOT_FOUND` | The object does not exist |
+| 423 | `OBJECT_LOCKED` | The object is in use; retry |
+| 500 | `DELETE_FAILED` | The file could not be removed |
+
+A successful delete emits a `beamdrop.object.deleted` [webhook](/api/webhooks) event.
+
+## List objects
+
+<Callout type="warn" title="Not reachable over HTTP in the current release">
+The server contains an S3-style listing handler (described below), but the router sends every `GET /api/v1/buckets/{bucket}` request, with or without a trailing slash or query string, to [bucket info](/api/buckets#get-bucket-info). Over HTTP the call returns `{"bucket": "...", "exists": true}` and no `contents`. To list objects today, use the `list_objects` tool of the [MCP endpoint](/mcp) or the web UI.
+</Callout>
+
+The listing handler takes these query parameters:
+
+<TypeTable
+  type={{
+    prefix: { type: 'string', description: 'Only return keys that start with this string, for example photos/.' },
+    delimiter: { type: 'string', description: 'Group keys that share a prefix up to this character into commonPrefixes. Use / for folder-like listings.' },
+    'max-keys': { type: 'integer', description: 'Maximum number of keys to return, 1 to 1000. Other values fall back to the default.', default: '1000' },
+  }}
+/>
+
+and produces this shape:
+
+```json
+{
+  "bucket": "my-bucket",
+  "prefix": "photos/",
+  "delimiter": "/",
+  "maxKeys": 1000,
+  "isTruncated": false,
+  "contents": [
+    {
+      "key": "photos/img.jpg",
+      "size": 102400,
+      "lastModified": "2026-05-14T10:00:00Z",
+      "etag": "d41d8cd98f00b204e9800998ecf8427e"
+    }
+  ],
+  "commonPrefixes": ["photos/thumbnails/"]
+}
+```

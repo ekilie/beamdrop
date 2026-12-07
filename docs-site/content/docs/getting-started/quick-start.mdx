@@ -1,0 +1,91 @@
+---
+title: Quick start
+description: Start Beamdrop on a directory, upload a file in the browser, share it, and make a first API call.
+---
+
+This walkthrough assumes the `beamdrop` binary is on your `PATH`. See [Installation](/getting-started/installation) if it is not.
+
+<Steps>
+<Step>
+
+### Start the server
+
+Run Beamdrop against the directory you want to serve. Without `-dir` it serves the current directory.
+
+```bash
+mkdir -p ~/beamdrop-data
+beamdrop -dir ~/beamdrop-data -p 'choose-a-password'
+```
+
+`-p` turns on the login page for the web UI. Use it on any machine that other people can reach.
+
+On startup Beamdrop:
+
+- creates `.beamdrop/` (database, log file, JWT secret) and `.beamdrop_trash/` inside the directory,
+- picks a port: the one you passed with `-port`, otherwise the first free port from a fixed list that starts at 7777,
+- prints the URL it is listening on, built from the machine's first non-loopback IPv4 address, for example `Server started at http://192.168.1.20:7777`.
+
+Add `-qr` to also print that URL as a QR code in the terminal, which is handy for opening the UI on a phone on the same network.
+
+</Step>
+<Step>
+
+### Open the web UI
+
+Open the printed URL, or `http://localhost:7777` on the same machine. If you set a password, sign in with it. The session lasts 24 hours.
+
+</Step>
+<Step>
+
+### Upload a file
+
+Drag files onto the file list, use the **New** menu and choose **Upload files**, or paste an image from the clipboard. Each upload shows its progress in the upload queue. The default size limit per upload is 5000 MiB; change it with `-max-upload-size`.
+
+</Step>
+<Step>
+
+### Create a share link
+
+Open the actions menu on a file or folder and choose **Share…**. Optionally set an expiry and a password, then create the link. The dialog shows:
+
+- the **share link** (`/share/<token>`), a page anyone can open to preview and download,
+- the **direct download** link (`/api/shares/download/<token>`),
+- a QR code for the share link.
+
+All links you have created are listed on the **Shares** page, where you can copy or revoke them. See [Share links](/guides/share-links).
+
+</Step>
+<Step>
+
+### Make a first API call
+
+The S3-style API needs an API key. In the sidebar open **API keys**, create a key and copy the access key ID and secret; the secret is shown only once. Every request is signed with HMAC-SHA256:
+
+```bash
+ACCESS_KEY="BDK_..."
+SECRET_KEY="sk_..."
+TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+SIGNATURE=$(printf 'GET\n/api/v1/buckets\n%s' "$TIMESTAMP" \
+  | openssl dgst -sha256 -hmac "$SECRET_KEY" -binary | base64)
+
+curl http://localhost:7777/api/v1/buckets \
+  -H "Authorization: Bearer ${ACCESS_KEY}:${SIGNATURE}" \
+  -H "X-Beamdrop-Date: ${TIMESTAMP}"
+```
+
+The signing rules, all endpoints and client libraries are covered in the [API reference](/api) and [Authentication](/api/authentication). The **API docs** page inside the web UI has the same examples in curl, JavaScript and Python with your server's URL filled in.
+
+</Step>
+</Steps>
+
+## Stopping the server
+
+Press `Ctrl+C` or send `SIGTERM`. Beamdrop stops accepting connections, waits up to `-shutdown-timeout` (default 30s) for in-flight requests, then closes the database and flushes logs.
+
+## Next steps
+
+<Cards>
+  <Card title="Configuration" href="/getting-started/configuration" description="Every flag and environment variable." />
+  <Card title="Web UI" href="/guides/web-ui" description="What each screen in the app does." />
+  <Card title="Deployment" href="/operations/deployment" description="Run Beamdrop as a service behind TLS." />
+</Cards>

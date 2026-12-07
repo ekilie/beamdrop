@@ -1,3 +1,4 @@
+import { Page, PageHeader } from "@/components/layout/Page";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Badge } from "@/components/ui/badge";
@@ -108,11 +109,11 @@ export default function McpPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
-      <header className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-semibold">MCP server</h1>
+    <Page width="reading">
+      <PageHeader
+        title="MCP server"
+        meta={
+          <>
             {info && (
               <Badge variant="success">
                 <StatusIcon.success size={12} />
@@ -125,50 +126,48 @@ export default function McpPage() {
                 Unavailable
               </Badge>
             )}
-          </div>
-          <p className="mt-1 max-w-[68ch] text-sm text-muted-foreground">
-            Lets AI agents such as Claude or Copilot manage buckets, files and share links on this server through the
-            Model Context Protocol, authenticated with your API keys.
-          </p>
-        </div>
-
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label="More actions">
-                  <ActionIcon.more size={16} />
-                </Button>
-              </DropdownMenuTrigger>
-            </TooltipTrigger>
-            <TooltipContent>More actions</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={copyUrl}>
-              <ActionIcon.copyLink size={16} />
-              Copy endpoint URL
-            </DropdownMenuItem>
-            <DropdownMenuItem asChild>
-              <Link to="/api-docs">
-                <PlaceIcon.apiDocs size={16} />
-                API docs
-              </Link>
-            </DropdownMenuItem>
-            <DropdownMenuItem asChild>
-              <a href="/llms.txt" target="_blank" rel="noreferrer">
-                <ActionIcon.openExternal size={16} />
-                Open llms.txt
-              </a>
-            </DropdownMenuItem>
-            <DropdownMenuItem asChild>
-              <Link to="/api-keys">
-                <PlaceIcon.apiKeys size={16} />
-                Manage API keys
-              </Link>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </header>
+          </>
+        }
+        description="Lets AI agents such as Claude or Copilot manage buckets, files and share links on this server through the Model Context Protocol, authenticated with your API keys."
+        actions={
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" aria-label="More actions">
+                      <ActionIcon.more size={16} />
+                    </Button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent>More actions</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={copyUrl}>
+                  <ActionIcon.copyLink size={16} />
+                  Copy endpoint URL
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/api-docs">
+                    <PlaceIcon.apiDocs size={16} />
+                    API docs
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <a href="/llms.txt" target="_blank" rel="noreferrer">
+                    <ActionIcon.openExternal size={16} />
+                    Open llms.txt
+                  </a>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/api-keys">
+                    <PlaceIcon.apiKeys size={16} />
+                    Manage API keys
+                  </Link>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+        }
+      />
 
       {/* Connection */}
       <section className="rounded-lg border border-border bg-card shadow-subtle">
@@ -250,7 +249,7 @@ export default function McpPage() {
           </tbody>
         </table>
       </section>
-    </div>
+    </Page>
   );
 }
 

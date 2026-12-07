@@ -446,7 +446,7 @@ export default function ShareAccess() {
           )}
         </div>
         {count === 0 ? (
-          <div className="dot-grid border-t border-border px-5 py-10 text-center text-sm text-muted-foreground sm:px-6">
+          <div className="border-t border-border px-5 py-10 text-center text-sm text-muted-foreground sm:px-6">
             This folder is empty.
           </div>
         ) : (
@@ -645,7 +645,7 @@ function SharePreview({
 
   if (previewType === "unsupported" || failed) {
     return (
-      <div className="dot-grid flex flex-col items-center gap-3 border-t border-border px-5 py-14 text-center">
+      <div className="flex flex-col items-center gap-3 border-t border-border px-5 py-14 text-center">
         <span className="grid size-10 place-items-center rounded-md bg-sunken text-muted-foreground">
           <FileText size={18} />
         </span>

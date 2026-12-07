@@ -34,6 +34,7 @@ import { api } from "@/lib/api/client";
 import { describeError, notify } from "@/lib/notify";
 import { queryKeys } from "@/lib/queryKeys";
 import { copyText } from "@/lib/clipboard";
+import { Page } from "@/components/layout/Page";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { CreateApiKeyDialog } from "./CreateApiKeyDialog";
@@ -144,9 +145,8 @@ export function ApiKeysPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 animate-fade-in">
+    <Page>
       <PageHeader
-        icon={PlaceIcon.apiKeys}
         title="API keys"
         description="Credentials for the S3-compatible API. Secrets are shown once, when a key is created."
         meta={
@@ -388,6 +388,6 @@ export function ApiKeysPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Page>
   );
 }

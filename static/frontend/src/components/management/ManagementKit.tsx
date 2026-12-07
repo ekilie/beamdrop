@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ActionIcon, StatusIcon } from "@/components/icons/actions";
 import { cn } from "@/lib/utils";
+import { PageHeader as BasePageHeader } from "@/components/layout/Page";
 
 /** Row actions stay hidden until the row is hovered or focused (always visible on touch). */
 export const ROW_ACTIONS_CLASS =
@@ -44,7 +45,6 @@ export function rowKeyHandler(open: () => void, remove?: () => void) {
 /* ------------------------------------------------------------------ */
 
 interface PageHeaderProps {
-  icon: ComponentType<{ size?: number; className?: string }>;
   title: string;
   description: string;
   /** The single primary (copper) action for the view. */
@@ -54,22 +54,22 @@ interface PageHeaderProps {
   meta?: ReactNode;
 }
 
-export function PageHeader({ icon: Icon, title, description, primary, overflow, meta }: PageHeaderProps) {
+/** Collection-page header: the shared PageHeader with primary + overflow actions. */
+export function PageHeader({ title, description, primary, overflow, meta }: PageHeaderProps) {
   return (
-    <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-      <div className="min-w-0">
-        <div className="flex items-center gap-2.5">
-          <Icon size={20} className="shrink-0 text-muted-foreground" />
-          <h1 className="font-display text-2xl font-semibold text-foreground">{title}</h1>
-          {meta}
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">{description}</p>
-      </div>
-      <div className="flex shrink-0 items-center gap-2">
-        {primary}
-        {overflow && <OverflowMenu label={`More ${title.toLowerCase()} actions`}>{overflow}</OverflowMenu>}
-      </div>
-    </header>
+    <BasePageHeader
+      title={title}
+      description={description}
+      meta={meta}
+      actions={
+        primary || overflow ? (
+          <>
+            {primary}
+            {overflow && <OverflowMenu label={`More ${title.toLowerCase()} actions`}>{overflow}</OverflowMenu>}
+          </>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -176,17 +176,15 @@ export function EmptyPanel({
   action?: ReactNode;
 }) {
   return (
-    <div className="dot-grid grid place-items-center rounded-lg border border-dashed border-border-strong px-6 py-16 text-center">
-      <div className="flex max-w-sm flex-col items-center gap-3">
-        <span className="grid size-10 place-items-center rounded-md border border-border bg-card text-muted-foreground shadow-subtle">
-          <Icon size={20} />
-        </span>
+    <div className="flex flex-col items-start gap-4 rounded-lg bg-sunken px-6 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+      <div className="flex max-w-md items-start gap-3">
+        <Icon size={20} className="mt-0.5 shrink-0 text-muted-foreground" />
         <div>
           <p className="font-medium text-foreground">{title}</p>
-          <p className="mt-1 text-sm text-muted-foreground">{body}</p>
+          <p className="mt-1 text-sm text-muted-foreground [text-wrap:pretty]">{body}</p>
         </div>
-        {action}
       </div>
+      {action && <div className="shrink-0">{action}</div>}
     </div>
   );
 }

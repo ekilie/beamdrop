@@ -444,7 +444,7 @@ export function FilePreview({
         );
       default:
         return (
-          <div className="dot-grid grid place-items-center rounded-lg border border-dashed border-border-strong px-6 py-12 text-center">
+          <div className="grid place-items-center rounded-lg bg-sunken px-6 py-12 text-center">
             <div className="max-w-xs space-y-3 rounded-lg bg-background/85 px-5 py-4">
               <div className="mx-auto grid size-10 place-items-center rounded-md bg-sunken text-muted-foreground">
                 <FileQuestion className="size-5" strokeWidth={1.75} />

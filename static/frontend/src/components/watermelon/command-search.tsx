@@ -191,7 +191,7 @@ export const CommandSearch: FC<Props> = ({ items = DEFAULT_ITEMS }) => {
         )}
       </AnimatePresence>
 
-      <div className="relative z-50 h-9 w-full max-w-[280px] md:w-64">
+      <div className="relative z-50 h-9 w-full lg:w-64">
         <AnimatePresence mode="popLayout">
           {!isOpen ? (
             <motion.button

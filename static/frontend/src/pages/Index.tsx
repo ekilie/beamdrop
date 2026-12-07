@@ -563,25 +563,25 @@ const Index = () => {
     >
       {/* Toolbar: location left; search, view, the one primary action, overflow right */}
       <div className="border-b border-border bg-background px-4 py-3 sm:px-6">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div
             className={cn(
               "min-w-0 flex-1 transition-opacity duration-150",
-              newMenuOpen && "pointer-events-none opacity-0 md:opacity-100 md:pointer-events-auto",
+              newMenuOpen && "pointer-events-none opacity-0 lg:opacity-100 lg:pointer-events-auto",
             )}
           >
             <BreadcrumbNav currentPath={currentPath} onNavigate={handleNavigate} className="max-w-full" />
           </div>
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex w-full items-center justify-end gap-2 lg:w-auto">
             <div
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-2 transition-opacity duration-150 md:flex-none",
+                "flex min-w-0 flex-1 items-center gap-2 transition-opacity duration-150 lg:flex-none",
                 newMenuOpen && "pointer-events-none opacity-0",
               )}
               aria-hidden={newMenuOpen || undefined}
             >
-              <div className="hidden min-w-0 flex-1 sm:block md:w-64 md:flex-none">
+              <div className="hidden min-w-0 flex-1 sm:block lg:w-64 lg:flex-none">
                 <CommandSearch items={commandItems} />
               </div>
               <ContinuousTabs

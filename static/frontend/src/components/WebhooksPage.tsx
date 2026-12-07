@@ -43,6 +43,7 @@ import { api } from "@/lib/api/client";
 import { describeError, notify } from "@/lib/notify";
 import { queryKeys } from "@/lib/queryKeys";
 import { copyText } from "@/lib/clipboard";
+import { Page } from "@/components/layout/Page";
 import { cn } from "@/lib/utils";
 import { ActionIcon, PlaceIcon, StatusIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
@@ -294,9 +295,8 @@ export function WebhooksPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 animate-fade-in">
+    <Page>
       <PageHeader
-        icon={PlaceIcon.webhooks}
         title="Webhooks"
         description="Get an HTTP callback, signed with a shared secret, whenever files, buckets or shares change."
         meta={
@@ -673,6 +673,6 @@ export function WebhooksPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </Page>
   );
 }

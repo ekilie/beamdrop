@@ -1,3 +1,4 @@
+import { Page, PageHeader } from "@/components/layout/Page";
 import { useEffect, useState, type ReactNode } from "react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
@@ -691,21 +692,23 @@ export default function ApiDocsPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
-      <header className="mb-6">
-        <h1 className="text-2xl font-semibold">API docs</h1>
-        <p className="mt-1 max-w-[68ch] text-sm text-muted-foreground">
+    <Page>
+      <PageHeader
+        title="API docs"
+        description={
+          <>
           An S3-style REST API for buckets, objects, presigned links and API keys. All endpoints are relative to{" "}
           <span className="inline-flex items-center gap-0.5 align-middle">
             <code className={inlineCode}>{baseUrl}</code>
             <CopyConfirmButton value={baseUrl} label="Copy base URL" iconOnly variant="ghost" className="size-7" />
           </span>
-        </p>
-      </header>
+          </>
+        }
+      />
 
-      <div className="lg:grid lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-10">
+      <div className="lg:grid lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-10">
         <nav aria-label="On this page" className="hidden lg:block">
-          <div className="scrollbar-thin sticky top-16 max-h-[calc(100vh-5rem)] space-y-5 overflow-y-auto pb-6">
+          <div className="scrollbar-thin sticky top-16 max-h-[calc(100dvh-5rem)] space-y-5 overflow-y-auto pb-6">
             <div className="space-y-0.5">
               <p className="eyebrow mb-1.5 px-2.5">Guides</p>
               {GUIDE_SECTIONS.map((s) => navLink(s.id, s.title))}
@@ -792,6 +795,6 @@ export default function ApiDocsPage() {
           ))}
         </div>
       </div>
-    </div>
+    </Page>
   );
 }

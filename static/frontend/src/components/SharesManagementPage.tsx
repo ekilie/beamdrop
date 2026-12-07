@@ -42,6 +42,9 @@ import { api } from "@/lib/api/client";
 import { describeError, notify } from "@/lib/notify";
 import { queryKeys } from "@/lib/queryKeys";
 import { copyText } from "@/lib/clipboard";
+import { Page } from "@/components/layout/Page";
+import { Folder } from "lucide-react";
+import { getFileIcon } from "@/lib/utils";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { ShowQr } from "@/components/watermelon/show-qr";
@@ -190,9 +193,8 @@ export function SharesManagementPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 animate-fade-in">
+    <Page>
       <PageHeader
-        icon={PlaceIcon.shares}
         title="Shared links"
         description="Links you've handed out to files and folders. Revoke any of them at any time."
         meta={
@@ -246,7 +248,6 @@ export function SharesManagementPage() {
                   <SkeletonRows columns={6} />
                 ) : (
                   links.map((link) => {
-                    const TargetIcon = link.isDir ? ActionIcon.newFolder : PlaceIcon.files;
                     return (
                       <TableRow
                         key={link.id}
@@ -261,7 +262,13 @@ export function SharesManagementPage() {
                       >
                         <TableCell className="max-w-0 w-full">
                           <div className="flex min-w-0 items-center gap-2">
-                            <TargetIcon size={16} className="shrink-0 text-muted-foreground" />
+                            {link.isDir ? (
+                              <Folder className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <span className="shrink-0 text-muted-foreground" aria-hidden="true">
+                                {getFileIcon(baseName(link.path), "size-4 text-current")}
+                              </span>
+                            )}
                             <span className="truncate font-medium" title={link.path}>
                               {baseName(link.path)}
                             </span>
@@ -476,6 +483,6 @@ export function SharesManagementPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Page>
   );
 }

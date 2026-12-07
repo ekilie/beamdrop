@@ -13,6 +13,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { ActionIcon, PlaceIcon, StatusIcon } from "@/components/icons/actions";
+import { docsUrl } from "@/lib/links";
 import { copyText } from "@/lib/clipboard";
 import { api } from "@/lib/api/client";
 import { describeError, notify } from "@/lib/notify";
@@ -151,6 +152,12 @@ export default function McpPage() {
                     <PlaceIcon.apiDocs size={16} />
                     API docs
                   </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <a href={docsUrl("/mcp")} target="_blank" rel="noopener noreferrer">
+                    <ActionIcon.openExternal size={16} />
+                    MCP guide
+                  </a>
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>
                   <a href="/llms.txt" target="_blank" rel="noreferrer">

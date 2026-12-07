@@ -538,7 +538,7 @@ export default function ShareAccess() {
     <div className="min-h-dvh bg-background p-3 lg:p-4">
       <MeshPanel glyphs={SHARE_GLYPHS} className="h-44 sm:h-56">
         <div className="flex items-start justify-between gap-4 p-5 sm:p-7">
-          <Logo tone="light" markClassName="size-6" wordmarkClassName="text-[1rem] text-white" />
+          <Logo markClassName="size-6" wordmarkClassName="text-[1rem] text-white" />
         </div>
       </MeshPanel>
 

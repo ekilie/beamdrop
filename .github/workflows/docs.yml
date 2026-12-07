@@ -1,0 +1,63 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs-site/**'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs-site/**'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  # never cancel a deploy halfway; superseded PR builds can go
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs-site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # full history so the sitemap and article:modified_time get each page's last commit date
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache bun packages and Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            docs-site/.next/cache
+          key: docs-${{ runner.os }}-${{ hashFiles('docs-site/bun.lock') }}-${{ hashFiles('docs-site/content/**', 'docs-site/app/**', 'docs-site/lib/**', 'docs-site/components/**') }}
+          restore-keys: |
+            docs-${{ runner.os }}-${{ hashFiles('docs-site/bun.lock') }}-
+            docs-${{ runner.os }}-
+
+      - run: bun install --frozen-lockfile
+      - run: bun run types:check
+      - run: bun run lint
+      - run: bun run build
+
+      - name: Deploy to Cloudflare Pages
+        # pushes to main and manual runs on main only; pull requests just build
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy docs-site/out --project-name=beamdrop-docs --branch=main

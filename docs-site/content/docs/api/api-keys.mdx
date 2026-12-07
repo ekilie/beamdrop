@@ -1,0 +1,247 @@
+---
+title: API keys
+description: Create, list and delete the credentials used to sign API requests.
+---
+
+API keys are the credentials for the [signed API](/api/authentication). You can manage them on the **API keys** page of the web UI, or with the `/api/v1/keys` endpoint described here.
+
+## Authenticating to the key endpoint
+
+`/api/v1/keys` does not use HMAC signing; a key cannot create other keys. It uses the web UI login instead. When the server is started with a password (`-p`), send a session token: either the `beamdrop_token` cookie set by the web UI, or `Authorization: Bearer <token>` with a token from `POST /auth/login`. Requests with an `Authorization` header skip the CSRF check; cookie-authenticated `POST` and `DELETE` requests must also send the `X-CSRF-Token` header, as the web UI does.
+
+Run the server with `-p` whenever it is reachable by others. See [Security](/operations/security).
+
+Get a session token:
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+TOKEN=$(curl -s -X POST "$BASE/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"password":"your-password"}' | jq -r .token)
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const login = await fetch(`${BASE}/auth/login`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ password: "your-password" }),
+});
+const { token } = await login.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+token = requests.post(f"{BASE}/auth/login", json={"password": "your-password"}).json()["token"]
+```
+
+</Tab>
+</Tabs>
+
+The examples below send `Authorization: Bearer $TOKEN`. A server started without `-p` has no login step, so there is no token to send.
+
+## Create an API key
+
+```http
+POST /api/v1/keys
+Content-Type: application/json
+```
+
+<TypeTable
+  type={{
+    name: { type: 'string', description: 'A label to recognise the key by.', required: true },
+    permissions: { type: 'string', description: 'read, write, or read,write (comma-separated, case-insensitive). read allows GET, HEAD and OPTIONS; write allows POST, PUT, PATCH and DELETE.', default: 'read,write' },
+    bucketScope: { type: 'string', description: 'Restrict the key to one bucket. Empty means all buckets. The bucket does not have to exist yet.' },
+    expiresIn: { type: 'integer', description: 'Lifetime in seconds, for example 7776000 for 90 days. Omit for a key that never expires.' },
+  }}
+/>
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+curl -X POST "$BASE/api/v1/keys" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"my-app","permissions":"read,write","bucketScope":"","expiresIn":7776000}'
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const res = await fetch(`${BASE}/api/v1/keys`, {
+  method: "POST",
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  body: JSON.stringify({
+    name: "my-app",
+    permissions: "read,write",
+    bucketScope: "",
+    expiresIn: 90 * 24 * 60 * 60, // 90 days
+  }),
+});
+const key = await res.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+res = requests.post(
+    f"{BASE}/api/v1/keys",
+    headers={"Authorization": f"Bearer {token}"},
+    json={
+        "name": "my-app",
+        "permissions": "read,write",
+        "bucketScope": "",
+        "expiresIn": 90 * 24 * 60 * 60,  # 90 days
+    },
+)
+key = res.json()
+```
+
+</Tab>
+</Tabs>
+
+**Response** `201 Created`
+
+```json
+{
+  "id": 1,
+  "name": "my-app",
+  "accessKeyId": "BDK_a1b2c3d4e5f6a7b8",
+  "secretKey": "sk_0123456789abcdef0123456789abcdef01234567",
+  "permissions": "read,write",
+  "bucketScope": "",
+  "expiresAt": "2026-08-12T10:00:00Z",
+  "createdAt": "2026-05-14T10:00:00Z",
+  "warning": "Save the secret key now. It cannot be retrieved later."
+}
+```
+
+`expiresAt` is `null` for a key that never expires.
+
+<Callout type="warn" title="The secret is shown once">
+`secretKey` appears only in this response. It is stored encrypted and is never returned again. Save it now; if it is lost, delete the key and create a new one.
+</Callout>
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST` | Body is not valid JSON, a field has the wrong type (for example `"expiresIn": "90d"`), or `permissions` contains anything other than `read` and `write` |
+| 400 | `MISSING_FIELD` | `name` is missing |
+| 500 | `DATABASE_ERROR` | The key could not be stored |
+
+## List API keys
+
+```http
+GET /api/v1/keys
+```
+
+Returns every key, newest first, including expired ones. Secrets are never included.
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+curl "$BASE/api/v1/keys" -H "Authorization: Bearer $TOKEN"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const res = await fetch(`${BASE}/api/v1/keys`, {
+  headers: { Authorization: `Bearer ${token}` },
+});
+const { keys, count } = await res.json();
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+res = requests.get(f"{BASE}/api/v1/keys", headers={"Authorization": f"Bearer {token}"})
+print(res.json())
+```
+
+</Tab>
+</Tabs>
+
+**Response** `200 OK`
+
+```json
+{
+  "keys": [
+    {
+      "id": 1,
+      "name": "my-app",
+      "accessKeyId": "BDK_a1b2c3d4e5f6a7b8",
+      "permissions": "read,write",
+      "expiresAt": "2026-08-12T10:00:00Z",
+      "lastUsedAt": "2026-05-14T12:30:00Z",
+      "createdAt": "2026-05-14T10:00:00Z",
+      "disabled": false
+    }
+  ],
+  "count": 1
+}
+```
+
+`permissions`, `bucketScope`, `expiresAt` and `lastUsedAt` are omitted when empty. `lastUsedAt` is updated in the background after each successfully authenticated request.
+
+## Delete an API key
+
+```http
+DELETE /api/v1/keys?accessKeyId={accessKeyId}
+```
+
+Permanently deletes the key. Requests signed with it fail from then on, and so do any [client-side signed URLs](/api/presigned-urls#client-side-signed-urls) it produced. Server-side `/dl/` links are stored independently of the key; revoke them with [`DELETE /api/v1/presign/{token}`](/api/presigned-urls).
+
+<Tabs groupId="language" persist items={['curl', 'JavaScript', 'Python']}>
+<Tab value="curl">
+
+```bash
+curl -X DELETE "$BASE/api/v1/keys?accessKeyId=BDK_a1b2c3d4e5f6a7b8" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+</Tab>
+<Tab value="JavaScript">
+
+```js
+const res = await fetch(`${BASE}/api/v1/keys?accessKeyId=BDK_a1b2c3d4e5f6a7b8`, {
+  method: "DELETE",
+  headers: { Authorization: `Bearer ${token}` },
+});
+console.log(res.status); // 204
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+res = requests.delete(
+    f"{BASE}/api/v1/keys",
+    params={"accessKeyId": "BDK_a1b2c3d4e5f6a7b8"},
+    headers={"Authorization": f"Bearer {token}"},
+)
+print(res.status_code)  # 204
+```
+
+</Tab>
+</Tabs>
+
+**Response** `204 No Content`
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `MISSING_FIELD` | No `accessKeyId` query parameter |
+| 404 | `OBJECT_NOT_FOUND` | No key with that access key ID |
+
+Keys cannot be edited or rotated in place. To rotate, create a new key, move your clients to it, then delete the old one.

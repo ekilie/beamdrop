@@ -1,0 +1,27 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+/* Beamdrop accent: warm brown / copper. Only the accent changes; everything else is stock Fumadocs. */
+@theme {
+  --color-fd-primary: #8a4b2b;
+  --color-fd-primary-foreground: hsl(30, 40%, 98%);
+  --color-fd-ring: #b06a43;
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dark {
+  --color-fd-primary: #d9925f;
+  --color-fd-primary-foreground: hsl(20, 30%, 10%);
+  --color-fd-ring: #c47c4c;
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}

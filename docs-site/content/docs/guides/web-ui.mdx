@@ -1,0 +1,156 @@
+---
+title: Web UI
+description: A tour of the screens in the Beamdrop web app and what each one does.
+---
+
+The web UI is a single-page React app embedded in the binary and served from `/`. It talks to the same server that serves it, so there is nothing to configure. If the server was started with `-p`, the app first shows a sign-in page; see [Password protection](/guides/password-protection).
+
+## Layout
+
+A sidebar on the left groups the screens:
+
+| Group | Screen | Path |
+| --- | --- | --- |
+| Files | Files | `/` |
+| Files | Shares | `/shares` |
+| Developer | API keys | `/api-keys` |
+| Developer | Webhooks | `/webhooks` |
+| Developer | MCP | `/mcp` |
+| Developer | API docs | `/api-docs` |
+| System | Usage | `/usage` |
+| System | Logs | `/logs` |
+| System | Settings | `/settings` |
+
+The bottom of the sidebar shows live server status from the `/ws/stats` WebSocket: connection state and uptime, download, upload and request counters, and memory and disk meters. The footer has a theme toggle and, when a password is set, a **Sign out** button.
+
+## Files
+
+The Files screen is a file manager for the shared directory (`-dir`). Breadcrumbs at the top show the current folder.
+
+### Browsing
+
+- Switch between **List** and **Grid** view.
+- Type in **Filter this folder** to narrow the current listing by name. Press `/` or `Ctrl+F` (`Cmd+F` on macOS) to focus it.
+- **Search all folders…** in the folder menu opens a name search across the whole shared directory, optionally restricted to the current folder.
+- **Show hidden files** in the folder menu, or on the Settings screen, lists names starting with a dot. Beamdrop's own internal directories are never listed.
+- **Refresh** reloads the folder.
+
+### Creating and uploading
+
+The **New** button offers:
+
+- **Upload files.** Opens the upload panel. You can also drag files onto the list, or paste an image from the clipboard. Each file appears in an upload queue with its status (Queued, Uploading, Done, Failed) and can be retried or removed. Uploads larger than `-max-upload-size` (default 5000 MiB) are rejected, as is any write that would exceed `-max-storage`.
+- **New folder.**
+- **New file.** Creates a text file and opens it in the code editor.
+
+### File actions
+
+Each row has an actions menu:
+
+| Action | Notes |
+| --- | --- |
+| Open / Preview | Opens folders; previews files. |
+| Download | Folders download as a ZIP archive. |
+| Share… | Creates a share link. See [Share links](/guides/share-links). |
+| Star / Remove star | Starred items are marked in the listing. Stars are stored in the server database. |
+| Rename… | |
+| Move to… | Pick a destination folder. |
+| Make a copy… | Files only. |
+| Delete | Moves the item to `<dir>/.beamdrop_trash/`; it is not removed from disk immediately. |
+
+### Selection
+
+Select several items to get a selection bar with **Download**, **Move** and **Delete**. `Ctrl+A` / `Cmd+A` selects everything in the folder, `Esc` clears the selection, and `Delete` or `Backspace` deletes the selected items.
+
+### Previews
+
+Opening a file shows a preview panel based on the file extension:
+
+| Kind | Extensions |
+| --- | --- |
+| Image | jpg, jpeg, png, gif, webp, bmp, avif, ico, svg |
+| PDF | pdf |
+| Video | mp4, mkv, avi, mov, wmv, flv, webm, m4v |
+| Audio | mp3, wav, ogg, flac, aac, m4a, opus |
+| Text | txt, md, json, xml, csv, log, env, ini, cfg, conf, toml |
+| Code | common source extensions such as js, ts, go, py, rs, java, html, css, yaml, sh, sql |
+| Config | dotfiles such as `.gitignore` and `.editorconfig`, and names such as `Dockerfile`, `Makefile`, `Caddyfile`, `docker-compose.yml` |
+
+Images can be zoomed with `+`, `-` and `0`. Video and audio have their own players. Text, code and config files are shown with syntax highlighting and have an **Edit** button that opens the code editor and saves back to the file. Other files show their details and a download button.
+
+Previews never execute file content: SVG is rendered only through an image element, and HTML is shown as source.
+
+## Shares
+
+Lists every share link you have created, with its path, whether it has a password, how many times it was accessed, and when it expires. For each link you can copy the share link or the direct download link, show a QR code, open the details panel, or **Revoke** it. See [Share links](/guides/share-links).
+
+## API keys
+
+Manages credentials for the S3-style API, presigned URL API and MCP endpoint. Creating a key asks for:
+
+- **Name**
+- **Permissions:** Read and write, Read only, or Write only
+- **Expires:** Never, 1 day, 7 days, 30 days, 90 days or 1 year
+- **Bucket scope** (optional): restrict the key to one bucket
+
+The access key ID and secret are shown once, when the key is created. The secret cannot be retrieved later. See [Authentication](/api/authentication).
+
+## Webhooks
+
+Registers HTTP endpoints that receive a signed callback when something changes. Creating a webhook asks for an endpoint URL, an optional name, an optional bucket scope, and the events to subscribe to:
+
+| Group | Events |
+| --- | --- |
+| Objects | `beamdrop.object.created`, `beamdrop.object.updated`, `beamdrop.object.deleted` |
+| Buckets | `beamdrop.bucket.created`, `beamdrop.bucket.deleted` |
+| Share links | `beamdrop.share.created`, `beamdrop.share.deleted` |
+| Presigned URLs | `beamdrop.presign.created`, `beamdrop.presign.deleted` |
+
+<Callout type="info" title="Events that are actually sent">
+  In the current server code only `beamdrop.object.created`, `beamdrop.object.deleted`, `beamdrop.bucket.created` and `beamdrop.bucket.deleted` are emitted, and only for changes made through the S3-style API. The other events can be subscribed to but are never triggered, and file changes made in the web UI do not fire webhooks.
+</Callout>
+
+The signing secret is shown once. Each webhook can be enabled or disabled, sent a test event, and inspected for its recent deliveries.
+
+## MCP
+
+Shows the MCP endpoint URL for this server, a client configuration snippet to paste into an MCP client, and the list of tools the server exposes. See [MCP](/mcp).
+
+## API docs
+
+An in-app API reference generated for this server's URL: a quick start, the request-signing scheme, and every endpoint with examples in curl, JavaScript and Python. The same material is covered in the [API reference](/api).
+
+## Usage
+
+A dashboard of server activity. Pick a period of the last 15 minutes, last hour or last 24 hours to see:
+
+- totals for requests, downloads, uploads and bytes transferred,
+- a requests-per-minute chart,
+- a bandwidth chart (bytes downloaded and uploaded per minute),
+- a **Storage and system** section with the storage quota (or shared folder size), disk and memory usage, CPU cores, disk free and uptime.
+
+Start the server with `-disable-system-stats` to hide the disk, memory and CPU figures.
+
+## Logs
+
+Shows entries from the server's JSON log file (`<dir>/.beamdrop/beamdrop.log`). You can:
+
+- filter by level (All levels, Errors, Warnings, Info, Debug),
+- search messages,
+- turn on **Live tail** to follow new entries,
+- open an entry to see its message and raw JSON,
+- download the loaded entries as JSON.
+
+Only entries at or above the server's `-log-level` are written, so debug entries appear only when the server runs with `-log-level debug`.
+
+## Settings
+
+Per-browser preferences, stored on the device and not sent to the server:
+
+- **Appearance:** Match system, Light or Dark.
+- **Files:** Show hidden files.
+- **About:** links to the project source.
+
+## Public share page
+
+Share links open at `/share/<token>`, a page that does not require signing in. It asks for the link's password if one is set, previews images, video, audio and PDFs, lists folder contents, and offers downloads of single files, single entries inside a shared folder, or a whole folder as ZIP. See [Share links](/guides/share-links).

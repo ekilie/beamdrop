@@ -1,0 +1,173 @@
+---
+title: Docker
+description: Build and run Beamdrop as a container with the repository's Dockerfile and Docker Compose files.
+---
+
+The repository ships a multi-stage `Dockerfile`, a `docker-compose.yml` for production, a `docker-compose.dev.yml` override and a `Caddyfile` for optional automatic HTTPS. You need Docker 24+ and Docker Compose v2.
+
+## The image
+
+The `Dockerfile` has three stages:
+
+1. **frontend** (`oven/bun:1`): installs and builds the React UI.
+2. **builder** (`golang:1.25-alpine`): builds a static binary (`CGO_ENABLED=0`) with the UI embedded. The build args `VERSION`, `COMMIT` and `BUILD_DATE` are written into the binary.
+3. **runtime** (`alpine:3.21`): the binary at `/usr/local/bin/beamdrop`, plus `ca-certificates` and `wget`.
+
+| Setting | Value |
+| --- | --- |
+| User | `beamdrop:beamdrop` (non-root, home `/data`) |
+| Volume | `/data`, the shared directory. Files, buckets, the SQLite database, logs and the JWT secret all live here. |
+| Port | `7777` |
+| Environment | `BEAMDROP_DIR=/data`, `BEAMDROP_PORT=7777` |
+| Entrypoint | `beamdrop` |
+| Command | `--dir /data` |
+| Healthcheck | `wget --spider http://localhost:7777/health/live` every 30s (timeout 5s, start period 5s, 3 retries) |
+
+The binary reads `BEAMDROP_*` variables itself, so any variable from [Configuration](/getting-started/configuration) works with `-e`. Arguments after the image name replace the default command and are passed to `beamdrop` as flags.
+
+```bash
+docker build -t beamdrop \
+  --build-arg VERSION=1.2.3 \
+  --build-arg COMMIT=$(git rev-parse --short HEAD) \
+  --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+  .
+```
+
+## Run with docker run
+
+```bash
+docker run -d \
+  --name beamdrop \
+  --restart unless-stopped \
+  -p 7777:7777 \
+  -v beamdrop-data:/data \
+  -e BEAMDROP_PASSWORD="change-me" \
+  -e BEAMDROP_API_AUTH=true \
+  -e BEAMDROP_RATE_LIMIT=100 \
+  beamdrop
+
+curl http://localhost:7777/health/live
+```
+
+## Run with Docker Compose
+
+```bash
+git clone https://github.com/ekilie/beamdrop.git
+cd beamdrop
+
+docker compose up -d
+docker compose ps
+docker compose logs -f beamdrop
+```
+
+Stop with `docker compose down`. Compose builds the image from the local checkout and tags it `ekilie/beamdrop:latest`.
+
+The `beamdrop` service:
+
+- uses container name `beamdrop` and restart policy `unless-stopped`
+- publishes `${BEAMDROP_PORT:-7777}` on the same host port
+- mounts the named volume `beamdrop_data` at `/data`
+- runs the same `/health/live` healthcheck as the image
+
+Set variables in a `.env` file next to `docker-compose.yml` or export them in the shell. Compose passes these through, with these defaults:
+
+| Variable | Compose default | Purpose |
+| --- | --- | --- |
+| `BEAMDROP_DIR` | `/data` (fixed) | Shared directory inside the container |
+| `BEAMDROP_PORT` | `7777` | Listen port, also used for the port mapping |
+| `BEAMDROP_PASSWORD` | empty | Web UI password; empty disables login |
+| `BEAMDROP_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `BEAMDROP_RATE_LIMIT` | `100` | Requests per minute per IP; `0` disables |
+| `BEAMDROP_QR` | `false` | Print a QR code at startup |
+| `BEAMDROP_ALLOWED_ORIGINS` | empty | Comma-separated CORS origins; empty disables CORS |
+| `BEAMDROP_DB_PATH` | empty | Database path; empty means `/data/.beamdrop/beamdrop.db` |
+| `BEAMDROP_API_AUTH` | `false` | API key authentication for the S3 API, presign, webhooks and MCP |
+| `BEAMDROP_TLS_CERT` | empty | TLS certificate path inside the container |
+| `BEAMDROP_TLS_KEY` | empty | TLS key path inside the container |
+| `BEAMDROP_SHUTDOWN_TIMEOUT` | `30s` | Graceful shutdown timeout |
+| `BEAMDROP_MAX_STORAGE` | `0` | Storage cap, e.g. `10GB`; `0` is unlimited |
+| `BEAMDROP_MAX_UPLOAD_SIZE` | `0` | Upload size limit; `0` uses the 5 GB default |
+
+<Callout type="warn" title="Set BEAMDROP_API_AUTH=true">
+  The binary defaults to `-api-auth=true`, but `docker-compose.yml` sets `BEAMDROP_API_AUTH` to `false` when you do not set it. That turns off the API key check on `/api/v1/buckets`, `/api/v1/presign`, `/api/v1/webhooks` and `POST /api/mcp`. Set `BEAMDROP_API_AUTH=true` in `.env`.
+</Callout>
+
+Variables that `docker-compose.yml` does not list, such as `BEAMDROP_TRUSTED_PROXIES`, `BEAMDROP_JWT_SECRET`, `BEAMDROP_DISABLE_CSP`, `BEAMDROP_DISABLE_CSRF`, and `BEAMDROP_DISABLE_SYSTEM_STATS`, have to be added to the service's `environment:` block.
+
+A production `.env` might look like this:
+
+```bash
+BEAMDROP_PORT=7777
+BEAMDROP_PASSWORD=<strong-random-password>
+BEAMDROP_LOG_LEVEL=info
+BEAMDROP_RATE_LIMIT=100
+BEAMDROP_API_AUTH=true
+BEAMDROP_QR=false
+BEAMDROP_ALLOWED_ORIGINS=https://files.example.com
+BEAMDROP_DB_PATH=/data/.beamdrop/beamdrop.db
+```
+
+## Automatic HTTPS with Caddy
+
+`docker-compose.yml` contains a commented-out `caddy` service (`caddy:2-alpine`). It publishes ports 80, 443 and 443/udp, mounts `./Caddyfile`, waits for the `beamdrop` service to be healthy and gets its domain from `BEAMDROP_DOMAIN`.
+
+<Steps>
+<Step>
+
+### Set the domain
+
+```bash
+export BEAMDROP_DOMAIN=files.example.com
+```
+
+</Step>
+<Step>
+
+### Uncomment Caddy
+
+Uncomment the `caddy` service and the `caddy_data` and `caddy_config` volumes in `docker-compose.yml`.
+
+</Step>
+<Step>
+
+### Start
+
+```bash
+docker compose up -d
+```
+
+Caddy gets and renews a Let's Encrypt certificate for the domain.
+
+</Step>
+</Steps>
+
+The `Caddyfile` proxies to `beamdrop:{$BEAMDROP_PORT:7777}`, compresses responses with gzip and zstd, adds `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy`, removes the `Server` header and logs to stdout. With the proxy in place, also set `BEAMDROP_TRUSTED_PROXIES` (for example `172.16.0.0/12` for the default Docker network range) so rate limiting sees real client IPs, and consider removing the `ports:` mapping from the `beamdrop` service so it is only reachable through Caddy.
+
+## Development override
+
+`docker-compose.dev.yml` sets `BEAMDROP_LOG_LEVEL=debug`, sets `BEAMDROP_RATE_LIMIT=0` (rate limiting off), builds with `VERSION=dev` and disables restarts:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+```
+
+Rebuild the container to pick up code changes.
+
+## docker-entrypoint.sh
+
+The repository also has `docker-entrypoint.sh`, which turns `BEAMDROP_*` variables into command-line flags. The `Dockerfile` does not use it: its entrypoint is the `beamdrop` binary, which reads the variables itself. You do not need the script unless you change the entrypoint yourself.
+
+## Backups
+
+The data lives in a named volume, not a host directory. Compose prefixes the volume name with the project name (for example `beamdrop_beamdrop_data`); `docker volume ls` shows the real name. The runtime image does not include `sqlite3`, so the live SQLite backup from the [runbook](/operations/runbook#backup-and-restore) cannot run inside the container. The simplest consistent backup is to stop the service and archive the volume:
+
+```bash
+docker compose stop beamdrop
+docker run --rm \
+  -v beamdrop_beamdrop_data:/data:ro \
+  -v "$PWD":/backup \
+  alpine tar -czf /backup/beamdrop-data-$(date +%Y%m%d_%H%M%S).tar.gz -C /data .
+docker compose start beamdrop
+```
+
+Back up all of `/data`, including `/data/.beamdrop/jwt_secret`. API key and webhook secrets are encrypted with the JWT secret as the key, so they cannot be decrypted without it.

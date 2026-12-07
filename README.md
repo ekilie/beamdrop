@@ -400,6 +400,8 @@ curl "http://localhost:8080/api/v1/buckets/my-bucket?list&prefix=path/" \
 
 ## Documentation
 
+The full documentation site is at [docs.beamdrop.cloud](https://docs.beamdrop.cloud). Its source lives in [`docs-site/`](docs-site/).
+
 ### For Operators
 
 - **[Operations Runbook](docs/OPERATIONS-RUNBOOK.md)** - Production deployment, backup, monitoring, scaling, and troubleshooting

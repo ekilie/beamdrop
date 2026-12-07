@@ -1,0 +1,187 @@
+---
+title: Security
+description: Beamdrop's security model, built-in protections, threat model, hardening checklist and incident response outline.
+---
+
+Beamdrop is meant to be run by an operator who trusts the host. It protects the HTTP surface: who can sign in, what API keys can do, and what a browser or bot on the network can reach. It does not protect data from someone with shell access to the server.
+
+## Authentication model
+
+Beamdrop has two independent authentication systems:
+
+| System | Protects | Configured by |
+| --- | --- | --- |
+| UI password and session | Web UI and its endpoints (`/files`, `/upload`, `/api/shares`, `/api/v1/keys`, `/api/mcp`, ...) | `-p` / `BEAMDROP_PASSWORD`. Empty disables login. |
+| API keys (HMAC-SHA256) | `/api/v1/buckets`, `/api/v1/presign`, `/api/v1/webhooks`, `POST /api/mcp` | `-api-auth` / `BEAMDROP_API_AUTH`, default `true` |
+
+Without a UI password, the web UI and its endpoints need no login, and the server logs `Password is disabled` at startup.
+
+**Sessions.** The password is hashed with bcrypt. Logging in issues an HS256 JWT that is valid for 24 hours and has a unique ID. The token is set in the `beamdrop_token` cookie (`HttpOnly`, `SameSite=Strict`, `Path=/`). Logout adds the token ID to an in-memory revocation list.
+
+**JWT secret.** The signing secret comes from `-jwt-secret` / `BEAMDROP_JWT_SECRET` (at least 32 bytes). If that is not set, it is loaded from `<dir>/.beamdrop/jwt_secret`, or generated and saved there (mode `600`) on first start. Sessions therefore survive restarts.
+
+**API keys.** Requests are signed with HMAC-SHA256 over method, path and an RFC 3339 timestamp, which must be within 15 minutes of server time. Secrets are shown once and stored encrypted with AES-GCM, keyed with the JWT secret. Keys can be limited to `read`, `write` or both, scoped to one bucket, given an expiry and disabled. See [Authentication](/api/authentication) and [API keys](/api/api-keys).
+
+**Public routes.** These need no session: `/`, `/auth/login`, `/auth/status`, the `/health` probes, `/ready`, `/metrics`, static assets, share pages and `/api/shares/access/` (which have their own optional password), `/dl/<token>` presigned downloads, and the API key-protected `/api/v1/buckets` and `/api/v1/presign` paths.
+
+<Callout title="Keep API auth on">
+  `-api-auth=false` turns off the API key check on the bucket, presign, webhook and MCP endpoints. The binary defaults to `true`, but the bundled `docker-compose.yml` defaults `BEAMDROP_API_AUTH` to `false`, so set it to `true` there. See [Docker](/operations/docker).
+</Callout>
+
+## Built-in protections
+
+### Security headers
+
+Every response gets:
+
+| Header | Value |
+| --- | --- |
+| `X-Frame-Options` | `DENY` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `Permissions-Policy` | `geolocation=(), microphone=(), camera=()` |
+| `Content-Security-Policy` | See below. Removed by `-disable-csp`. |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains`, only when `-tls-cert` and `-tls-key` are set and the request arrived over TLS |
+
+The CSP is:
+
+```text
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:;
+object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+```
+
+### CSRF
+
+Beamdrop uses the double-submit cookie pattern. A `GET` sets a random `beamdrop_csrf` cookie, and every `POST`, `PUT`, `PATCH` or `DELETE` that carries the session cookie must echo it in an `X-CSRF-Token` header. The web UI does this automatically. Exempt from the check:
+
+- `GET`, `HEAD` and `OPTIONS`
+- requests with an `Authorization` header
+- requests without a session cookie
+- `/api/shares/access/` paths
+
+`-disable-csrf` turns the check off.
+
+### CORS
+
+CORS is off by default: no CORS headers are sent, preflight `OPTIONS` requests get `403`, and only same-origin browser requests work. `-allowed-origins "https://app.example.com,https://other.example.com"` enables it for the listed origins, with credentials allowed, methods `GET, POST, OPTIONS`, headers `Content-Type, Authorization, X-Request-ID` and a 24-hour preflight cache.
+
+### Rate limiting
+
+Each client IP gets three independent token buckets. Tokens refill continuously.
+
+| Tier | Requests | Rate |
+| --- | --- | --- |
+| Auth | `/auth/login` | 1/20 of the general rate, at least 1 (5 per minute at the default) |
+| Upload | `POST`/`PUT /upload`, `PUT /api/v1/buckets/...` | 1/10 of the general rate, at least 1 (10 per minute at the default) |
+| General | Everything else | `-rate-limit`, default 100 per minute; `0` disables all tiers |
+
+Static assets (`/assets/`, `/favicon.ico`, `/index.html`) are not counted. Over the limit, the server returns `429` with `Retry-After`, `X-Retryable: true` and error code `RATE_LIMIT_EXCEEDED`. Clients unseen for 10 minutes are evicted every 5 minutes.
+
+`X-Forwarded-For` (first address) and `X-Real-IP` are only honoured when the connection comes from an address or CIDR in `-trusted-proxies` (`BEAMDROP_TRUSTED_PROXIES`). Otherwise the connection's remote address is used.
+
+### Other controls
+
+- **Path resolution.** File endpoints resolve request paths relative to the shared directory and reject paths that resolve outside it.
+- **Internal files.** The file manager endpoints hide `.beamdrop`, `.beamdrop_trash` and the SQLite database files from listings and refuse requests that name them.
+- **Share link passwords** are hashed with bcrypt. Older SHA-256 hashes still verify.
+- **Storage limits.** `-max-storage` rejects writes once usage passes the cap (`507 STORAGE_FULL`). `-max-upload-size` caps a web UI upload request (default 5 GB).
+- **Container.** The image runs as the non-root `beamdrop` user on Alpine, from a static binary built in a separate stage.
+
+## Threat model
+
+### Assets
+
+| Asset | Where | Impact if compromised |
+| --- | --- | --- |
+| User files | `<dir>/`, `<dir>/buckets/` | Disclosure, loss |
+| JWT secret | `<dir>/.beamdrop/jwt_secret` or `-jwt-secret` | Session forgery, and decryption of stored API key and webhook secrets |
+| API key secrets | SQLite, AES-GCM encrypted | Unauthorized API access |
+| Session tokens | `beamdrop_token` cookie | Session hijacking |
+| Share link and presigned URL tokens | SQLite | Access to specific files |
+| SQLite database | `<dir>/.beamdrop/beamdrop.db` | Metadata and credential disclosure |
+| Logs | `<dir>/.beamdrop/beamdrop.log` | Information disclosure |
+| TLS private key | Operator-provided path | Traffic decryption |
+
+### Trust boundaries
+
+1. **Network.** Untrusted clients (browsers, S3 clients, bots) reach the host. TLS ends here, at a reverse proxy or at Beamdrop.
+2. **Application.** The middleware chain applies request IDs, security headers, metrics, CORS, rate limiting, CSRF, session auth and storage limits before any handler runs. API key checks wrap the API routes.
+3. **Data.** Handlers reach the SQLite database and the filesystem through the storage and database packages.
+
+### Threats and controls
+
+| Threat | Built-in controls |
+| --- | --- |
+| Password guessing | Auth-tier rate limit on `/auth/login`, bcrypt |
+| Token theft via XSS | CSP with `script-src 'self'`, `HttpOnly` cookie, `nosniff` |
+| API key leakage | Encrypted at rest, shown once, permissions, bucket scope and expiry |
+| Path traversal | Path cleaning and resolution inside the shared directory |
+| Request floods | Per-IP token buckets |
+| Disk exhaustion | Upload-tier rate limit, `-max-storage`, `-max-upload-size` |
+| SQL injection | GORM parameterized queries |
+| CSRF | `SameSite=Strict`, double-submit token, CORS off by default |
+| Traffic interception | TLS, HSTS when Beamdrop serves TLS |
+| Clickjacking | `X-Frame-Options: DENY`, `frame-ancestors 'none'` |
+| Share link guessing | 128-bit random tokens, rate limiting |
+| Presigned URL misuse | Expiry, download limits, revocation for server-side URLs |
+| Client IP attribution behind a proxy | Forwarded headers only from `-trusted-proxies` |
+| Database file access | OS file permissions, non-root container |
+| Supply chain | `go.sum` checksums, pinned versions |
+
+## Hardening checklist
+
+- [ ] Set a strong UI password (`BEAMDROP_PASSWORD`) and keep it in an environment file with mode `600`, not on the command line.
+- [ ] Keep `-api-auth` on. In Docker Compose, set `BEAMDROP_API_AUTH=true` explicitly.
+- [ ] Serve over TLS (reverse proxy or `-tls-cert`/`-tls-key`), and close the plain Beamdrop port in the firewall.
+- [ ] Set `-trusted-proxies` to your proxy's address when behind a proxy.
+- [ ] Block or restrict `/metrics` at the proxy on public deployments.
+- [ ] Set `-max-storage` and, if needed, `-max-upload-size`.
+- [ ] Keep rate limiting on.
+- [ ] Leave CORS off unless a browser app on another origin needs it, and then list only those origins.
+- [ ] Use `-disable-csp` and `-disable-csrf` only behind a CDN or proxy that provides equivalent protection.
+- [ ] Give API keys the least permission they need and a bucket scope where possible. Rotate them: create the new key, deploy it, delete the old one. Client-side HMAC presigned URLs signed with the old key stop working; server-side `/dl/` URLs do not.
+- [ ] Give MCP clients their own API keys, and only to clients you trust with server-wide access.
+- [ ] Prefer short-lived (1 to 24 hours), server-side presigned URLs for sensitive files. They can be revoked and download-limited.
+- [ ] Protect `<dir>/.beamdrop/` (database, `jwt_secret`, log) with file permissions and include it in backups.
+- [ ] Keep Beamdrop updated.
+
+## Incident response
+
+<Steps>
+<Step>
+
+### Detect
+
+Watch for spikes in `401`/`403` responses or `beamdrop_auth_failures_total`, `429` responses, unusual download volume, unexpected API keys (MCP logs every API key it creates or deletes; check the key list in the dashboard too), and certificate errors at the proxy.
+
+</Step>
+<Step>
+
+### Contain
+
+- Block the offending IPs at the firewall or proxy, or stop the service.
+- Delete affected API keys and change the UI password.
+- To invalidate every session, replace the JWT secret (delete `<dir>/.beamdrop/jwt_secret` or change `-jwt-secret`) and restart. Encrypted API key and webhook secrets become unreadable, so you will have to recreate those keys and webhooks.
+- Copy `<dir>/.beamdrop/beamdrop.log` and the database before changing anything, to preserve evidence.
+
+</Step>
+<Step>
+
+### Eradicate and recover
+
+Find the root cause in the structured logs (filter by IP, time window or `X-Request-ID`). Patch or reconfigure. Look for unexpected files, API keys, share links and presigned URLs. Restore changed files from a known-good backup, rotate all secrets including TLS keys if needed, then bring the server back and monitor it closely.
+
+</Step>
+<Step>
+
+### Follow up
+
+Record the timeline, add alerts for the patterns you saw, and notify affected users if their data was accessed or changed.
+
+</Step>
+</Steps>
+
+## Reporting a vulnerability
+
+The repository does not publish a dedicated security contact. Contact the maintainers through the [GitHub repository](https://github.com/ekilie/beamdrop), and leave exploit details out of public issues.

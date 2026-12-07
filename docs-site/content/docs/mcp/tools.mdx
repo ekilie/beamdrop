@@ -1,0 +1,267 @@
+---
+title: Tools
+description: Reference for the 16 tools the Beamdrop MCP server exposes, with their input parameters and results.
+---
+
+The MCP server registers 16 tools in four groups. A client discovers them with `tools/list` and runs them with `tools/call`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "create_bucket",
+    "arguments": { "name": "reports" }
+  }
+}
+```
+
+| Group | Tools |
+| --- | --- |
+| Buckets | `list_buckets`, `create_bucket`, `delete_bucket`, `bucket_exists` |
+| Objects | `list_objects`, `put_object`, `get_object`, `head_object`, `delete_object` |
+| Presigned URLs | `create_presigned_url`, `list_presigned_urls`, `get_presigned_url`, `delete_presigned_url` |
+| API keys | `list_api_keys`, `create_api_key`, `delete_api_key` |
+
+For the API key a client needs to call these tools, see [Authentication](/mcp#authentication).
+
+## Tool results
+
+Every tool returns a `CallToolResult` with one `text` content item:
+
+```json
+{
+  "content": [{ "type": "text", "text": "..." }]
+}
+```
+
+- Structured results are JSON, pretty-printed into the `text` field.
+- Short confirmations are plain sentences, such as `Bucket "reports" deleted successfully.`
+- Failures set `isError: true` and put a message in `text`.
+
+Storage errors are mapped to these messages:
+
+| Message | Cause |
+| --- | --- |
+| `Invalid bucket name: must be 3-63 chars, lowercase alphanumeric + hyphens/dots` | Name fails bucket validation |
+| `Bucket not found` | Bucket does not exist |
+| `Bucket is not empty — delete all objects first` | `delete_bucket` on a non-empty bucket |
+| `Bucket already exists` | `create_bucket` with `idempotent: false` |
+| `Object not found` | Key does not exist |
+| `Invalid object key` | Key fails object key validation |
+| `Error: <details>` | Any other storage error |
+
+A missing required argument returns `Missing required argument: <name>` (or `Missing required arguments: bucket, key`) with `isError: true`. If a tool fails unexpectedly, the result is `Internal error: ...` with `isError: true`.
+
+## Buckets
+
+### list_buckets
+
+List all storage buckets on this Beamdrop server. Takes no arguments.
+
+Returns `{ "buckets": [...], "count": N }`.
+
+### create_bucket
+
+Create a new storage bucket. With `idempotent` true (the default), an existing bucket is not an error.
+
+<TypeTable
+  type={{
+    name: { type: 'string', description: 'Bucket name (3-63 chars, lowercase alphanumeric + hyphens/dots).', required: true },
+    idempotent: { type: 'boolean', description: 'If true, do not error when the bucket already exists.', default: 'true' },
+  }}
+/>
+
+Returns `{ "bucket", "created", "exists" }` in idempotent mode, where `created` is false and `exists` is true when the bucket was already there. With `idempotent: false` it returns `{ "bucket", "created": true }`, or `Bucket already exists` as an error.
+
+### delete_bucket
+
+Delete an empty storage bucket. All objects must be deleted first.
+
+<TypeTable
+  type={{
+    name: { type: 'string', description: 'Bucket name to delete.', required: true },
+  }}
+/>
+
+Returns `Bucket "<name>" deleted successfully.`
+
+### bucket_exists
+
+Check whether a storage bucket exists.
+
+<TypeTable
+  type={{
+    name: { type: 'string', description: 'Bucket name to check.', required: true },
+  }}
+/>
+
+Returns `Bucket "<name>" exists.` or `Bucket "<name>" does not exist.` Neither is an error result.
+
+## Objects
+
+### list_objects
+
+List objects in a bucket, optionally filtered by prefix and grouped by delimiter. Use `delimiter: "/"` for a directory-style listing.
+
+<TypeTable
+  type={{
+    bucket: { type: 'string', description: 'Bucket name.', required: true },
+    prefix: { type: 'string', description: 'Only return keys that start with this prefix, e.g. folder/.' },
+    delimiter: { type: 'string', description: 'Group keys by this delimiter. Use / for a directory listing.' },
+    maxKeys: { type: 'number', description: 'Maximum number of results.', default: '1000' },
+  }}
+/>
+
+Returns `bucket`, `prefix`, `delimiter`, `max_keys`, `is_truncated`, `contents` and `common_prefixes`.
+
+### put_object
+
+Upload content to a bucket. Send text as is. For binary data, base64-encode it and set `isBase64` to true.
+
+<TypeTable
+  type={{
+    bucket: { type: 'string', description: 'Bucket name.', required: true },
+    key: { type: 'string', description: 'Object key, e.g. folder/file.txt.', required: true },
+    content: { type: 'string', description: 'File content: text, or base64-encoded binary.', required: true },
+    isBase64: { type: 'boolean', description: 'True if content is base64-encoded binary.', default: 'false' },
+  }}
+/>
+
+Returns `bucket`, `key`, `size`, `etag` and `last_modified` (RFC 3339, UTC). Invalid base64 returns `Invalid base64 content: ...` as an error.
+
+<Callout type="info">
+  The whole JSON-RPC request is limited to 1 MiB, so `content` must fit within that, including base64 overhead. Use the [REST API](/api) for larger files.
+</Callout>
+
+### get_object
+
+Download an object. Text comes back as is. Binary content comes back base64-encoded.
+
+<TypeTable
+  type={{
+    bucket: { type: 'string', description: 'Bucket name.', required: true },
+    key: { type: 'string', description: 'Object key.', required: true },
+  }}
+/>
+
+- The server reads at most the first 10 MiB of the object.
+- An object counts as text if its key ends in a known text extension (`.txt`, `.md`, `.json`, `.xml`, `.yaml`, `.yml`, `.toml`, `.csv`, `.html`, `.css`, `.js`, `.ts`, `.tsx`, `.jsx`, `.go`, `.py`, `.rs`, `.rb`, `.java`, `.c`, `.cpp`, `.h`, `.sh`, `.bash`, `.zsh`, `.fish`, `.sql`, `.env`, `.conf`, `.cfg`, `.ini`, `.log`, `.svg`), or if its first 8 KiB has no null bytes.
+- Binary results have the form `[Binary file: <size> bytes]` followed by a line `Base64: <data>`. The size is the full object size, even when only the first 10 MiB were read.
+
+### head_object
+
+Get an object's metadata without downloading the body.
+
+<TypeTable
+  type={{
+    bucket: { type: 'string', description: 'Bucket name.', required: true },
+    key: { type: 'string', description: 'Object key.', required: true },
+  }}
+/>
+
+Returns `key`, `size`, `last_modified` (RFC 3339, UTC) and `etag`.
+
+### delete_object
+
+Delete an object from a bucket.
+
+<TypeTable
+  type={{
+    bucket: { type: 'string', description: 'Bucket name.', required: true },
+    key: { type: 'string', description: 'Object key to delete.', required: true },
+  }}
+/>
+
+Returns `Object "<key>" deleted from bucket "<bucket>".`
+
+## Presigned URLs
+
+These tools manage the server-side presigned URLs stored in the database and served at `/dl/<token>`. Anyone with the URL can use it without authentication. See [Presigned URLs](/api/presigned-urls).
+
+### create_presigned_url
+
+Create a presigned URL for an object.
+
+<TypeTable
+  type={{
+    bucket: { type: 'string', description: 'Bucket name.', required: true },
+    key: { type: 'string', description: 'Object key.', required: true },
+    method: { type: 'string', description: 'HTTP method. GET or PUT; anything else is rejected.', default: 'GET' },
+    expiresIn: { type: 'number', description: 'Expiry in seconds, e.g. 3600 for one hour. Omit, or pass 0 or less, for no expiry.' },
+    maxDownloads: { type: 'number', description: 'Maximum number of downloads. Omit, or pass 0 or less, for unlimited.' },
+  }}
+/>
+
+Returns `id`, `token`, `url`, `bucket`, `key`, `method`, `expires_at`, `max_downloads`, `download_count` and `created_at`. The `url` is a relative path, `/dl/<token>`. Put the server's origin in front of it. The record is stored with `mcp` as its creator.
+
+<Callout type="warn">
+  The tool does not check that the bucket or object exists before creating the URL.
+</Callout>
+
+### list_presigned_urls
+
+List all presigned URLs. Takes no arguments.
+
+Returns `{ "urls": [...], "count": N }`. Each item has the same fields as the `create_presigned_url` result.
+
+### get_presigned_url
+
+Get one presigned URL by its token.
+
+<TypeTable
+  type={{
+    token: { type: 'string', description: 'Presigned URL token.', required: true },
+  }}
+/>
+
+Returns the same fields as `create_presigned_url`, or `Presigned URL not found` as an error.
+
+### delete_presigned_url
+
+Revoke a presigned URL. After this, `/dl/<token>` returns 404.
+
+<TypeTable
+  type={{
+    token: { type: 'string', description: 'Presigned URL token to revoke.', required: true },
+  }}
+/>
+
+Returns `Presigned URL "<token>" revoked.`
+
+## API keys
+
+### list_api_keys
+
+List all API keys. Secrets are never included. Takes no arguments.
+
+Returns `{ "keys": [...], "count": N }`. Each key has `id`, `name`, `access_key_id`, `permissions`, `bucket_scope`, `created_at` and `disabled`.
+
+### create_api_key
+
+Create a new API key. The secret is returned only once.
+
+<TypeTable
+  type={{
+    name: { type: 'string', description: 'Human-readable name for the key.', default: 'mcp-generated' },
+    bucketScope: { type: 'string', description: 'Restrict the key to one bucket. Omit for all buckets.' },
+    permissions: { type: 'string[]', description: 'Allowed actions: read, write, or both. Omit for full access.' },
+  }}
+/>
+
+Returns `id`, `name`, `access_key_id`, `secret_key`, `bucket_scope`, `permissions`, `created_at` and a `warning` reminding you to save the secret. The server logs the key name and access key ID, but not the secret.
+
+MCP-created keys never expire. The tool has no expiry option.
+
+### delete_api_key
+
+Delete an API key permanently. Requests signed with it fail immediately.
+
+<TypeTable
+  type={{
+    accessKeyId: { type: 'string', description: 'Access key ID to delete (BDK_...).', required: true },
+  }}
+/>
+
+Returns `API key "<accessKeyId>" deleted.` `llms-full.txt` lists this tool's parameter as `id`. The actual parameter is `accessKeyId`.

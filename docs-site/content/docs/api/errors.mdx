@@ -1,0 +1,212 @@
+---
+title: Errors
+description: The structured error body, error codes and categories, and the HTTP statuses that carry them.
+---
+
+API errors share one JSON shape, a stable machine-readable `code`, and a broader `category`. Branch on `code` (or the HTTP status), not on `message`, which is meant for people and may change.
+
+## Error body
+
+```json
+{
+  "error": {
+    "code": "BUCKET_NOT_EMPTY",
+    "message": "Bucket 'photos' is not empty",
+    "category": "CONFLICT"
+  }
+}
+```
+
+<TypeTable
+  type={{
+    code: { type: 'string', description: 'Machine-readable error code, for example OBJECT_NOT_FOUND.', required: true },
+    message: { type: 'string', description: 'Human-readable explanation.', required: true },
+    category: { type: 'string', description: 'Error category, for example NOT_FOUND. See Categories.' },
+    details: { type: 'object', description: 'Extra context. Omitted when empty.' },
+  }}
+/>
+
+Error responses have `Content-Type: application/json`, plus these headers when they apply:
+
+| Header | When |
+| --- | --- |
+| `X-Retryable: true` | The same request may succeed later: rate limiting, a locked object, full storage, temporary unavailability |
+| `Retry-After` | Seconds to wait before retrying (rate limiting) |
+
+## Categories
+
+| Category | Typical status | Retryable | Meaning |
+| --- | --- | --- | --- |
+| `VALIDATION` | 400, 413, 415 | No | The request is malformed or breaks a rule |
+| `AUTH` | 401, 403 | No | Missing, invalid or insufficient credentials |
+| `NOT_FOUND` | 404 | No | The bucket, object, link or webhook does not exist |
+| `CONFLICT` | 409 | No | The request clashes with current state |
+| `STORAGE` | 423, 500, 507 | Some | Reading or writing files failed |
+| `RATE_LIMIT` | 429 | Yes | Too many requests from this IP |
+| `INTERNAL` | 500 | No | An unexpected server-side failure |
+| `UNAVAILABLE` | 503 | Yes | The service is temporarily unavailable |
+
+## Error codes
+
+### Validation
+
+| Code | Status | Returned when |
+| --- | --- | --- |
+| `INVALID_REQUEST` | 400 | The body is not valid JSON or has a wrongly typed field, a value is not allowed (permissions, presign method, webhook event type or URL). Also used with status 405 for an unsupported method, and 404 for an unknown webhook sub-path |
+| `MISSING_FIELD` | 400 | A required field or parameter is absent. The message names it: "Required field 'url' is missing" |
+| `INVALID_BUCKET_NAME` | 400 | The bucket name breaks the [naming rules](/api/buckets#bucket-names) |
+| `INVALID_OBJECT_KEY` | 400 | The key is empty, starts with `/`, contains `..` or exceeds 1024 bytes |
+| `INVALID_PATH` | 400 | A path is invalid (web UI file endpoints) |
+| `FILE_TOO_LARGE` | 413 | An upload exceeds the size limit (web UI upload endpoint) |
+| `INVALID_MIME_TYPE` | 415 | A file type is not allowed |
+
+### Authentication
+
+| Code | Status | Returned when |
+| --- | --- | --- |
+| `UNAUTHORIZED` | 401 | The `Authorization` or `X-Beamdrop-Date` header is missing or malformed |
+| `TOKEN_EXPIRED` | 401 | `X-Beamdrop-Date` is unparseable or more than 15 minutes from the server clock |
+| `INVALID_API_KEY` | 401 | The access key ID is unknown, disabled or expired |
+| `FORBIDDEN` | 403 | The signature does not match, the key lacks the permission or bucket scope for the request, or a presigned query token is invalid or expired |
+| `INVALID_TOKEN` | 401 | A token is malformed |
+| `API_KEY_EXPIRED` | 401 | An API key has expired |
+| `INVALID_PASSWORD` | 401 | A password is wrong |
+| `SESSION_EXPIRED` | 401 | A web session has expired |
+| `PERMISSION_DENIED` | 403 | Access to a resource is denied |
+
+The signed API reports expired keys as `INVALID_API_KEY`. See [Authentication](/api/authentication#what-the-server-checks) for the exact order of checks.
+
+### Not found
+
+| Code | Status | Returned when |
+| --- | --- | --- |
+| `BUCKET_NOT_FOUND` | 404 | The bucket does not exist |
+| `OBJECT_NOT_FOUND` | 404 | The object does not exist. Also returned when deleting an unknown API key |
+| `LINK_NOT_FOUND` | 404 | A presigned URL token is unknown, expired, used up or already revoked |
+| `PATH_NOT_FOUND` | 404 | The webhook does not exist (test endpoint) |
+| `FILE_NOT_FOUND` | 404 | A file does not exist (web UI file endpoints) |
+
+### Conflict
+
+| Code | Status | Returned when |
+| --- | --- | --- |
+| `BUCKET_EXISTS` | 409 | Creating a bucket that already exists, without `createIfNotExists=true` |
+| `BUCKET_NOT_EMPTY` | 409 | Deleting a bucket that still contains objects |
+| `OBJECT_EXISTS` | 409 | An object already exists |
+| `FILE_EXISTS` | 409 | A file already exists (web UI file endpoints) |
+| `VERSION_CONFLICT` | 409 | A concurrent change conflicts with the request |
+
+### Storage
+
+| Code | Status | Retryable | Returned when |
+| --- | --- | --- | --- |
+| `OBJECT_LOCKED` | 423 | Yes | Another operation holds the object's lock and it was not released in time. Retry after a short delay |
+| `STORAGE_FULL` | 507 | Yes | A `POST`, `PUT` or `PATCH` arrives after usage has reached `-max-storage` |
+| `WRITE_FAILED` | 500 | No | A file or record could not be written. Also returned for updating or deleting an unknown webhook |
+| `READ_FAILED` | 500 | No | A file or record could not be read |
+| `DELETE_FAILED` | 500 | No | An object could not be removed |
+| `QUOTA_EXCEEDED` | 403 | No | A quota is exceeded |
+| `IO_ERROR` | 500 | No | A general I/O failure |
+| `CHECKSUM_MISMATCH` | 400 | No | Content does not match its checksum |
+
+### Rate limiting
+
+| Code | Status | Returned when |
+| --- | --- | --- |
+| `RATE_LIMIT_EXCEEDED` | 429 | The client IP used up its tokens for the request's tier. `Retry-After` says when to retry |
+| `TOO_MANY_REQUESTS` | 429 | Too many requests |
+| `BANDWIDTH_EXCEEDED` | 429 | A bandwidth limit is exceeded |
+
+See [Rate limiting](/api#rate-limiting) for the tiers.
+
+### Internal and unavailable
+
+| Code | Status | Returned when |
+| --- | --- | --- |
+| `INTERNAL_ERROR` | 500 | An unexpected failure, such as an authentication lookup error. Also the code on `/dl/` link errors, whatever their status |
+| `DATABASE_ERROR` | 500 | The database could not be read or written (API key endpoints) |
+| `CONFIG_ERROR` | 500 | The server is misconfigured |
+| `UNEXPECTED_ERROR` | 500 | An error with no specific code |
+| `SERVICE_UNAVAILABLE` | 503 | The service is temporarily unavailable |
+| `MAINTENANCE_MODE` | 503 | The server is in maintenance mode |
+| `TEMPORARILY_UNAVAILABLE` | 503 | A resource is temporarily unavailable |
+
+Codes without a specific API trigger in their description are part of the shared error package and are used by other parts of the server or reserved; handle them by category.
+
+## HTTP statuses
+
+| Status | Meaning in this API |
+| --- | --- |
+| 200 | Success with a body (reads, uploads, updates, presign revocation) |
+| 201 | Created: bucket, presigned URL, API key, webhook |
+| 204 | Deleted: bucket, object, API key, webhook |
+| 206 | Partial content for a `Range` request |
+| 304 | Not modified, for conditional object downloads |
+| 400 | Validation error |
+| 401 | Missing or invalid credentials, or a stale timestamp |
+| 403 | Valid credentials without permission, bad signature, invalid presigned token, CSRF failure |
+| 404 | Resource not found |
+| 405 | Method not supported on this path |
+| 409 | Conflict with current state |
+| 410 | A `/dl/` link has expired or reached its download limit |
+| 423 | Object locked; retry |
+| 429 | Rate limited; honour `Retry-After` |
+| 500 | Server-side failure |
+| 507 | Storage limit reached |
+
+## Responses that do not use the standard body
+
+- **`HEAD` requests** return only a status code. A missing bucket or object is a bare `404`, a locked object a bare `423`.
+- **Web UI login.** When the server has a password and a request to a session-protected path (such as `/api/v1/keys`) has no valid session, the response is `401` with `{"error": "unauthorized", "message": "Authentication required"}`.
+- **CSRF failures** on cookie-authenticated writes return `403` with `{"error":"missing CSRF token"}` or `{"error":"invalid CSRF token"}`. Requests carrying an `Authorization` header are never CSRF-checked.
+
+## Handling errors
+
+<Tabs groupId="language" persist items={['JavaScript', 'Python']}>
+<Tab value="JavaScript">
+
+```js
+async function call(method, path, init = {}) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const res = await fetch(BASE + path, {
+      ...init,
+      method,
+      headers: { ...sign(method, path), ...init.headers }, // re-sign every attempt
+    });
+    if (res.ok) return res;
+
+    const retryable = res.headers.get("X-Retryable") === "true";
+    if (!retryable) {
+      const body = await res.json().catch(() => null);
+      throw new Error(`${res.status} ${body?.error?.code}: ${body?.error?.message}`);
+    }
+    const wait = Number(res.headers.get("Retry-After") ?? 1);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+  }
+  throw new Error("Gave up after retries");
+}
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+import time
+
+
+def call(method, path, **kwargs):
+    for _ in range(5):
+        res = api(method, path, **kwargs)  # api() signs each attempt
+        if res.ok:
+            return res
+        if res.headers.get("X-Retryable") != "true":
+            err = res.json().get("error", {}) if res.content else {}
+            raise RuntimeError(f"{res.status_code} {err.get('code')}: {err.get('message')}")
+        time.sleep(int(res.headers.get("Retry-After", "1")))
+    raise RuntimeError("Gave up after retries")
+```
+
+</Tab>
+</Tabs>
+
+Sign each retry again: a retried request reuses nothing from the previous attempt, and its timestamp must still be within the 15-minute window.

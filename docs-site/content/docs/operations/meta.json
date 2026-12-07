@@ -1,0 +1,5 @@
+{
+  "title": "Operations",
+  "defaultOpen": false,
+  "pages": ["deployment", "docker", "runbook", "monitoring", "security"]
+}

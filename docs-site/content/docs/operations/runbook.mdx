@@ -1,0 +1,402 @@
+---
+title: Runbook
+description: Backups, restores, upgrades, troubleshooting and failure recovery for a production Beamdrop server.
+---
+
+Commands on this page assume the systemd layout from [Deployment](/operations/deployment): shared directory `/var/lib/beamdrop`, environment file `/etc/beamdrop/beamdrop.env`, service `beamdrop`. Adjust the paths if your install is different.
+
+## What Beamdrop stores
+
+| Path | Contents | Back up? |
+| --- | --- | --- |
+| `<dir>/` | Files managed in the web UI | Yes |
+| `<dir>/buckets/` | S3 API buckets and objects | Yes |
+| `<dir>/.beamdrop/beamdrop.db` (or `-db-path`) | SQLite: API keys, share links, presigned URLs, webhooks, starred files, stats | Yes |
+| `<dir>/.beamdrop/jwt_secret` | JWT signing secret, generated on first start unless `-jwt-secret` is set | Yes |
+| `<dir>/.beamdrop/beamdrop.log` | Structured JSON log | Optional |
+| `<dir>/.beamdrop_trash/` | Files deleted in the web UI | Optional |
+
+<Callout type="error" title="Back up jwt_secret with the database">
+  API key secrets and webhook secrets are encrypted in the database with the JWT secret as the key. If you restore the database without the `jwt_secret` it was created with (or without the same `-jwt-secret` value), the stored secrets cannot be decrypted and every API key and webhook has to be recreated.
+</Callout>
+
+## Backup and restore
+
+### Full backup (with downtime)
+
+Stopping the service gives a consistent snapshot of files and database together:
+
+```bash
+sudo systemctl stop beamdrop
+
+BACKUP_DIR=/backups/beamdrop
+DATE=$(date +%Y%m%d_%H%M%S)
+mkdir -p "$BACKUP_DIR"
+tar -czf "$BACKUP_DIR/beamdrop-data-$DATE.tar.gz" /var/lib/beamdrop/
+
+sudo systemctl start beamdrop
+```
+
+### Live database backup
+
+The SQLite `.backup` command makes a consistent copy while the server keeps running. It needs the `sqlite3` CLI on the host.
+
+```bash
+sqlite3 /var/lib/beamdrop/.beamdrop/beamdrop.db \
+  ".backup /backups/beamdrop/beamdrop-$(date +%Y%m%d_%H%M%S).db"
+```
+
+### Automated daily backup
+
+This script backs up the database live, archives the files and keeps 14 days. It archives `.beamdrop/` separately so `jwt_secret` is included.
+
+```bash
+sudo tee /usr/local/bin/beamdrop-backup.sh > /dev/null <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+
+DATA_DIR=/var/lib/beamdrop
+DB_PATH="$DATA_DIR/.beamdrop/beamdrop.db"
+BACKUP_DIR=/backups/beamdrop
+KEEP_DAYS=14
+
+mkdir -p "$BACKUP_DIR"
+DATE=$(date +%Y%m%d_%H%M%S)
+
+# 1. Live database backup (no downtime)
+sqlite3 "$DB_PATH" ".backup $BACKUP_DIR/beamdrop-db-$DATE.db"
+
+# 2. JWT secret (needed to decrypt API key and webhook secrets)
+cp "$DATA_DIR/.beamdrop/jwt_secret" "$BACKUP_DIR/beamdrop-jwt_secret-$DATE"
+
+# 3. Archive all uploaded files
+tar -czf "$BACKUP_DIR/beamdrop-files-$DATE.tar.gz" \
+  --exclude="$DATA_DIR/.beamdrop" \
+  "$DATA_DIR/"
+
+# 4. Remove backups older than KEEP_DAYS
+find "$BACKUP_DIR" -name "beamdrop-*" -mtime +"$KEEP_DAYS" -delete
+
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Backup complete: $BACKUP_DIR"
+SCRIPT
+
+sudo chmod +x /usr/local/bin/beamdrop-backup.sh
+
+# Run daily at 2 AM
+(crontab -l 2>/dev/null; echo "0 2 * * * /usr/local/bin/beamdrop-backup.sh >> /var/log/beamdrop-backup.log 2>&1") \
+  | crontab -
+```
+
+For containers, see [Docker backups](/operations/docker#backups). The runtime image has no `sqlite3`.
+
+### Restore
+
+<Tabs items={['Full restore', 'Database only']}>
+<Tab value="Full restore">
+
+```bash
+sudo systemctl stop beamdrop
+
+# Files (adjust the archive name)
+sudo tar -xzf /backups/beamdrop/beamdrop-files-20260101_020000.tar.gz -C /
+
+# Database and JWT secret
+sudo cp /backups/beamdrop/beamdrop-db-20260101_020000.db \
+  /var/lib/beamdrop/.beamdrop/beamdrop.db
+sudo cp /backups/beamdrop/beamdrop-jwt_secret-20260101_020000 \
+  /var/lib/beamdrop/.beamdrop/jwt_secret
+
+sudo chown -R beamdrop:beamdrop /var/lib/beamdrop
+sudo systemctl start beamdrop
+```
+
+</Tab>
+<Tab value="Database only">
+
+```bash
+sudo systemctl stop beamdrop
+sudo cp /backups/beamdrop/beamdrop-db-<TIMESTAMP>.db \
+  /var/lib/beamdrop/.beamdrop/beamdrop.db
+sudo chown beamdrop:beamdrop /var/lib/beamdrop/.beamdrop/beamdrop.db
+sudo systemctl start beamdrop
+```
+
+</Tab>
+</Tabs>
+
+## Upgrades
+
+Beamdrop is one binary, so an upgrade means replacing it and restarting. Take a backup first.
+
+```bash
+/usr/local/bin/beamdrop-backup.sh
+
+curl -L https://github.com/ekilie/beamdrop/releases/latest/download/beamdrop-linux-amd64.tar.gz \
+  -o beamdrop.tar.gz
+sudo tar -C /usr/local/bin -xzf beamdrop.tar.gz
+rm beamdrop.tar.gz
+
+sudo systemctl restart beamdrop
+beamdrop -v
+curl -s http://localhost:7777/health | jq .
+```
+
+With Docker Compose, pull the new source and rebuild: `git pull && docker compose up -d --build`.
+
+Sessions survive a restart because the JWT secret is persisted.
+
+## Scaling
+
+Beamdrop is a single process with an embedded SQLite database. Run one instance per database file. Scale vertically:
+
+| Resource | Guidance |
+| --- | --- |
+| CPU | 2+ cores for moderate traffic; 4+ for high concurrency |
+| RAM | 512 MB minimum; 2 GB+ for large file transfers |
+| Disk | SSD or NVMe; IOPS matter more than throughput for small files |
+| Network | 1 Gbps general use; 10 Gbps for sustained large uploads |
+
+To move data to a bigger disk:
+
+```bash
+sudo systemctl stop beamdrop
+sudo rsync -a /var/lib/beamdrop/ /mnt/new-disk/beamdrop/
+# Update -dir and -db-path in the unit (and ReadWritePaths), then:
+sudo systemctl daemon-reload
+sudo systemctl start beamdrop
+```
+
+ext4 and xfs both handle large directories well. The `noatime` mount option cuts write overhead.
+
+The rate limit is per IP and per minute. Login gets 1/20 of it and uploads get 1/10, each with a minimum of 1. Starting points:
+
+| Traffic | `BEAMDROP_RATE_LIMIT` |
+| --- | --- |
+| Personal / low | `50` |
+| Team (under 20 users) | `100` (default) |
+| Departmental | `300` |
+| Heavy CI/CD use | `500` to `1000` |
+| Trusted network | `0` (disabled) |
+
+## Troubleshooting
+
+<Accordions type="single">
+<Accordion title="Service will not start">
+
+```bash
+# Full error
+journalctl -u beamdrop -n 50 --no-pager
+
+# Binary present and executable
+ls -la /usr/local/bin/beamdrop
+sudo -u beamdrop /usr/local/bin/beamdrop -v
+
+# Data directory ownership
+ls -la /var/lib/beamdrop
+sudo chown -R beamdrop:beamdrop /var/lib/beamdrop
+```
+
+Startup also fails if `-max-storage` is larger than the disk, or if `-max-storage` or `-max-upload-size` cannot be parsed. Use values like `500MB`, `10GB` or `1TB`.
+
+</Accordion>
+<Accordion title="Server is on the wrong port">
+
+If the requested port is taken, Beamdrop logs `Port not available, falling back` and binds the first free port from its default list (7777, 8080, 8888, 9000, ...) instead of exiting. Find what holds the port and the port Beamdrop actually chose:
+
+```bash
+sudo ss -tlnp | grep 7777
+journalctl -u beamdrop -n 50 --no-pager | grep -i port
+```
+
+Stop the other process, or set `BEAMDROP_PORT` to a free port and update the reverse proxy.
+
+</Accordion>
+<Accordion title="Web UI login fails">
+
+```bash
+# Password is set where the service reads it
+sudo grep BEAMDROP_PASSWORD /etc/beamdrop/beamdrop.env
+
+# Reload the environment
+sudo systemctl restart beamdrop
+
+# Auth failure counters
+curl -s http://localhost:7777/metrics | grep auth_failures
+```
+
+Login is limited to 1/20 of the general rate limit per IP (5 per minute at the default). Too many attempts return `429`. `-p` on the command line overrides `BEAMDROP_PASSWORD`.
+
+If requests fail with `403 invalid CSRF token` behind a CDN or proxy that rewrites cookies, see `-disable-csrf` in [Security](/operations/security).
+
+</Accordion>
+<Accordion title="API key requests return 401 or 403">
+
+- `401` with a timestamp error: the `X-Beamdrop-Date` header must be RFC 3339 UTC (`2006-01-02T15:04:05Z`) and within 15 minutes of server time. Check the clocks on both sides with `date -u`.
+- `403 Invalid signature`: the secret, method, path or timestamp used to sign does not match the request. The signature covers the path only, not the query string.
+- `403` permission or bucket errors: the key is read-only, scoped to another bucket, or bucket-scoped on an endpoint with no bucket.
+- `401 Authentication required` on `/api/mcp`, `/api/v1/keys` or other non-public routes: the UI password is set and the request has no valid session. See [MCP authentication](/mcp#password-protected-instances).
+- Every API key fails after a restore: the database was restored without its `jwt_secret`. See [What Beamdrop stores](#what-beamdrop-stores).
+
+Whether API auth is on depends on `-api-auth` / `BEAMDROP_API_AUTH`. The health endpoints do not report it, so check the unit and the environment file.
+
+</Accordion>
+<Accordion title="Uploads fail or return 413">
+
+```bash
+# Free space
+df -h /var/lib/beamdrop
+
+# Directory writable by the service user
+sudo -u beamdrop touch /var/lib/beamdrop/test-write && \
+  sudo -u beamdrop rm /var/lib/beamdrop/test-write && echo "Writable"
+
+# Uploads rejected by the rate limiter
+curl -s http://localhost:7777/metrics | grep 'beamdrop_requests_total' | grep 'status="429"'
+```
+
+Behind Nginx, raise `client_max_body_size`. In Beamdrop, the upload size limit is `-max-upload-size` (default 5 GB). Uploads count against the upload tier, 1/10 of the general rate limit.
+
+</Accordion>
+<Accordion title="Disk full or 507 STORAGE_FULL">
+
+A full disk makes uploads fail with `500 WRITE_FAILED` and `no space left on device` in the log. When `-max-storage` is set, writes (POST, PUT, PATCH) are rejected with `507 STORAGE_FULL` once usage exceeds the limit. Usage is cached for 15 seconds and excludes the internal `.beamdrop` directories.
+
+```bash
+df -h /var/lib/beamdrop
+du -sh /var/lib/beamdrop/buckets/* | sort -hr | head -20
+
+# Current limit
+grep MAX_STORAGE /etc/beamdrop/beamdrop.env
+
+# Empty the trash (permanent)
+sudo rm -rf /var/lib/beamdrop/.beamdrop_trash/*
+```
+
+Raise `BEAMDROP_MAX_STORAGE` (or set `0` for unlimited) and restart, or expand the volume. Writes are atomic, so a failed upload leaves no partial file.
+
+</Accordion>
+<Accordion title="Legitimate users get 429">
+
+```bash
+grep RATE_LIMIT /etc/beamdrop/beamdrop.env
+curl -s http://localhost:7777/metrics | grep 'status="429"'
+```
+
+Raise `BEAMDROP_RATE_LIMIT` and restart. Behind a reverse proxy, check that `BEAMDROP_TRUSTED_PROXIES` is set. Without it, every client shares the proxy's IP and one rate-limit bucket.
+
+</Accordion>
+<Accordion title="Database errors">
+
+Symptoms: `database is locked`, `unable to open database file`, intermittent `500` responses or `DATABASE_ERROR`.
+
+```bash
+# Only one Beamdrop process should use the file
+pgrep -a beamdrop
+
+ls -la /var/lib/beamdrop/.beamdrop/beamdrop.db
+sqlite3 /var/lib/beamdrop/.beamdrop/beamdrop.db "PRAGMA integrity_check;"
+```
+
+If the database is corrupt, restore it from backup. See [Failure scenarios](#database-unavailable-or-corrupt).
+
+</Accordion>
+<Accordion title="TLS certificate problems">
+
+```bash
+# Expiry
+openssl x509 -in /etc/beamdrop/cert.pem -noout -dates
+
+# Key matches certificate (hashes must be equal)
+openssl x509 -in /etc/beamdrop/cert.pem -noout -modulus | md5sum
+openssl rsa  -in /etc/beamdrop/key.pem  -noout -modulus | md5sum
+
+# Certbot renewal
+sudo certbot renew --nginx
+sudo systemctl reload nginx
+
+# Caddy renews automatically
+docker compose logs caddy | grep -i cert
+```
+
+</Accordion>
+<Accordion title="Readiness probe returns 503">
+
+```bash
+curl -s http://localhost:7777/health | jq .
+```
+
+- `database` unavailable: check the file and permissions, and run `sqlite3 ... "SELECT 1;"`.
+- `storage` unavailable: the shared directory is missing, not a directory, or not readable by the service user.
+- `startup` unavailable: the server is still initialising. Check `/health/startup`.
+
+</Accordion>
+<Accordion title="No log file">
+
+```bash
+ls -la /var/lib/beamdrop/.beamdrop/beamdrop.log
+grep LOG_LEVEL /etc/beamdrop/beamdrop.env
+journalctl -u beamdrop -f
+docker compose logs -f beamdrop
+```
+
+With `BEAMDROP_LOG_LEVEL=error`, only errors are written.
+
+</Accordion>
+</Accordions>
+
+## Failure scenarios
+
+### Crash during upload
+
+Uploads are written atomically: data goes to a temporary file (`.beamdrop_tmp_*`) in the target's directory, the file is `fsync`ed and renamed into place, then the directory is synced.
+
+| Crash point | Filesystem | Database |
+| --- | --- | --- |
+| While writing the temp file | Orphaned temp file; target untouched | No record |
+| After `fsync`, before rename | Complete temp file; target absent | No record |
+| After rename, before directory sync | File in place | Stats update may be lost |
+
+A crash never leaves a partially written target file. The client sees a reset connection and can retry. On the next start, Beamdrop removes orphaned temp files.
+
+### Crash during delete
+
+Deleting in the web UI renames the file into `<dir>/.beamdrop_trash/`. Before the rename completes, the file stays where it was. After it, the file is in the trash. If the client got a connection reset, check the listing and retry if the file is still there.
+
+Records that point at missing files (stars, share links) are removed by a background cleaner, which runs at startup and then every hour. It also removes expired links, expired presigned URLs and webhook events older than 7 days.
+
+### Disk full
+
+| Operation | Behaviour |
+| --- | --- |
+| Upload (web or API) | Temp file write fails and is removed. `500` with code `WRITE_FAILED`. |
+| Copy / move | `500` with `IO_ERROR` |
+| Database write | Transaction rolls back |
+
+Free space (empty `.beamdrop_trash/`, delete files, expand the volume), restart if the process exited, then retry. No repair is needed.
+
+### Database unavailable or corrupt
+
+| Feature | Effect |
+| --- | --- |
+| File upload and download | Still work (filesystem only); stats are not recorded |
+| Starred files, share links | Fail with `DATABASE_ERROR` |
+| Presigned URLs | Creation and validation fail |
+| API keys | Authentication fails, so the API, presign, webhooks and MCP are unavailable |
+| Stats | Fail silently |
+
+Multi-step database operations run in transactions that roll back on error or panic. Operations that touch both the database and the filesystem undo completed steps in reverse order if a later step fails.
+
+To recover from corruption:
+
+1. Stop the server.
+2. Restore the database and `jwt_secret` from backup.
+3. With no backup, delete the database file and start the server. It creates a fresh database. Stars, share links, presigned URLs, API keys, webhooks and stats are lost. Files on disk are not affected.
+
+For lock contention, stop the other process that has the database file open, then restart Beamdrop.
+
+### Known limitations
+
+- There is no restore-from-trash feature and no trash expiry. Recover or purge trash by hand on the filesystem.
+- Object locks for the S3 API (30-second timeout) live in memory and are released by a crash. This is safe because writes are atomic.
+- SQLite does not suit high-concurrency deployments. Run a single instance per database file.
+- There is no built-in backup. Use the scripts above.

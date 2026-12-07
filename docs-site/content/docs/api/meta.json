@@ -1,0 +1,5 @@
+{
+  "title": "API",
+  "defaultOpen": true,
+  "pages": ["index", "authentication", "buckets", "objects", "presigned-urls", "api-keys", "webhooks", "errors"]
+}

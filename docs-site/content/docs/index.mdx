@@ -1,0 +1,57 @@
+---
+title: Introduction
+description: Beamdrop is a self-hosted file server that ships as a single Go binary with a web UI, an S3-style REST API and an MCP server.
+---
+
+Beamdrop turns a directory on any machine into file storage you control. You start one binary, point it at a directory, and get a browser-based file manager for people and an HTTP API for programs. There is no external database or cloud dependency: metadata lives in an embedded SQLite file next to your data.
+
+## What you get
+
+- **Web UI.** A React file manager embedded in the binary: upload by drag and drop or paste, browse in list or grid view, preview images, video, audio, PDFs and text, edit text files, rename, move, copy, star and delete.
+- **S3-style REST API.** Buckets and objects under `/api/v1/buckets`, authenticated with API keys and HMAC-SHA256 request signatures. See [API reference](/api).
+- **Presigned URLs.** Time-limited download links for objects that need no credentials to use. See [Presigned URLs](/api/presigned-urls).
+- **Share links.** Public links to any file or folder in the shared directory, with optional password and expiry, a direct download URL and a QR code. Folders download as ZIP. See [Share links](/guides/share-links).
+- **API keys.** Created in the web UI, with read/write permissions, optional expiry and optional bucket scope. Secrets are encrypted at rest. See [Authentication](/api/authentication).
+- **Webhooks.** Signed HTTP callbacks when objects, buckets, share links or presigned URLs are created, updated or deleted.
+- **MCP server.** A Model Context Protocol endpoint at `/api/mcp` so AI agents can manage buckets, objects and links with the same API keys. See [MCP](/mcp).
+- **Operations.** Optional password login for the UI, TLS, per-IP rate limiting, CSRF protection, storage quotas, structured logs, Prometheus metrics at `/metrics` and Kubernetes-style health probes.
+
+## How the pieces fit
+
+Everything runs in one process and serves one directory, the shared directory (`-dir`, default the current directory).
+
+- Files you manage in the web UI are ordinary files in the shared directory.
+- S3 API buckets are subdirectories of `<dir>/buckets/`, so objects uploaded through the API are also visible in the web UI.
+- Internal state lives in `<dir>/.beamdrop/`: the SQLite database, the JSON log file and the persisted JWT secret. Deleted files go to `<dir>/.beamdrop_trash/`. Both directories are hidden from the web UI file listings.
+
+<Files>
+  <Folder name="shared-dir" defaultOpen>
+    <Folder name=".beamdrop" defaultOpen>
+      <File name="beamdrop.db" />
+      <File name="beamdrop.log" />
+      <File name="jwt_secret" />
+    </Folder>
+    <Folder name=".beamdrop_trash" />
+    <Folder name="buckets">
+      <Folder name="my-bucket" />
+    </Folder>
+    <File name="report.pdf" />
+  </Folder>
+</Files>
+
+There are two independent ways to authenticate:
+
+- **People** sign in to the web UI with the server password set by `-p`. This is optional; without it the UI needs no login. See [Password protection](/guides/password-protection).
+- **Programs** call the S3 API, presign API and MCP endpoint with an API key and a signed request. This is on by default (`-api-auth=true`). See [Authentication](/api/authentication).
+
+Share links and presigned URLs are the two ways to hand a file to someone with neither.
+
+## Next steps
+
+<Cards>
+  <Card title="Installation" href="/getting-started/installation" description="Install script, release binaries, or build from source." />
+  <Card title="Quick start" href="/getting-started/quick-start" description="Run Beamdrop, upload a file and share it." />
+  <Card title="API reference" href="/api" description="Buckets, objects, presigned URLs and request signing." />
+  <Card title="MCP server" href="/mcp" description="Connect AI agents to Beamdrop over the Model Context Protocol." />
+  <Card title="Deployment" href="/operations/deployment" description="Run Beamdrop on a server with TLS and a reverse proxy." />
+</Cards>

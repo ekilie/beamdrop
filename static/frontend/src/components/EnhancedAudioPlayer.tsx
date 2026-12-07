@@ -18,10 +18,14 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 /* ------------------------------------------------------------------------ */
@@ -114,41 +118,29 @@ export function SpeedMenu({
   onChange: (rate: number) => void;
 }) {
   return (
-    <Popover>
-      <PopoverTrigger asChild>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
           size="sm"
-          className="min-w-[3rem] px-2 font-mono text-xs tabular-nums"
+          className="min-w-[3rem] px-2 text-xs tabular-nums"
           aria-label={`Playback speed, ${rate}×`}
           title="Playback speed"
         >
           {rate}×
         </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-44 p-1">
-        <p className="eyebrow px-2 pb-1 pt-1.5">Speed</p>
-        <div role="radiogroup" aria-label="Playback speed" className="grid">
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuLabel>Playback speed</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={String(rate)} onValueChange={(v) => onChange(Number(v))}>
           {PLAYBACK_RATES.map((r) => (
-            <button
-              key={r}
-              type="button"
-              role="radio"
-              aria-checked={rate === r}
-              onClick={() => onChange(r)}
-              className={cn(
-                "flex h-8 items-center justify-between rounded-md px-2 font-mono text-xs tabular-nums transition-colors duration-150 hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                rate === r ? "text-primary" : "text-foreground",
-              )}
-            >
-              {r === 1 ? "1× normal" : `${r}×`}
-              {rate === r && (
-                <span className="size-1.5 rounded-full bg-primary" aria-hidden />
-              )}
-            </button>
+            <DropdownMenuRadioItem key={r} value={String(r)} className="tabular-nums">
+              {r === 1 ? "1× (normal)" : `${r}×`}
+            </DropdownMenuRadioItem>
           ))}
-        </div>
-        <div className="mt-1 border-t px-2 pb-1 pt-2 font-mono text-2xs leading-5 text-muted-foreground">
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <div className="px-2 py-1.5 text-xs leading-6 text-muted-foreground">
           <p>
             <Kbd>Space</Kbd> play · <Kbd>←</Kbd>
             <Kbd>→</Kbd> 5s
@@ -158,8 +150,8 @@ export function SpeedMenu({
             <Kbd>L</Kbd> 10s · <Kbd>M</Kbd> mute
           </p>
         </div>
-      </PopoverContent>
-    </Popover>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

@@ -1,6 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert } from "lucide-react";
-import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Page, PageHeader } from "@/components/layout/Page";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/errors";
@@ -50,9 +57,9 @@ interface Sample {
 type Period = "15m" | "1h" | "24h";
 
 const PERIODS: { id: Period; label: string; ms: number; words: string }[] = [
-  { id: "15m", label: "15m", ms: 15 * 60_000, words: "15 minutes" },
-  { id: "1h", label: "1h", ms: 60 * 60_000, words: "hour" },
-  { id: "24h", label: "24h", ms: 24 * 60 * 60_000, words: "24 hours" },
+  { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000, words: "15 minutes" },
+  { id: "1h", label: "Last hour", ms: 60 * 60_000, words: "hour" },
+  { id: "24h", label: "Last 24 hours", ms: 24 * 60 * 60_000, words: "24 hours" },
 ];
 
 /*
@@ -161,24 +168,20 @@ function StatTile({
   periodWords: string;
 }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-4 shadow-subtle">
-      <p className="eyebrow">{label}</p>
+    <div className="rounded-lg border border-border bg-card p-4">
+      <p className="text-sm text-muted-foreground">{label}</p>
       {value === null ? (
         <Skeleton className="mt-2 h-8 w-24" />
       ) : (
-        <p className="mt-1.5 font-mono text-2xl font-medium tabular-nums tracking-tight text-foreground">
+        <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-foreground">
           {value}
         </p>
       )}
-      <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-        {delta === null ? (
-          <span>No change data yet</span>
-        ) : (
-          <>
-            <span className="text-foreground">{delta}</span> in the last {periodWords}
-          </>
-        )}
-      </p>
+      {delta !== null && (
+        <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+          <span className="text-foreground">{delta}</span> in the last {periodWords}
+        </p>
+      )}
     </div>
   );
 }
@@ -752,11 +755,11 @@ export function UsageDashboard() {
     : 0;
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">Usage</h1>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+    <Page>
+      <PageHeader
+        title="Usage"
+        description={
+          <span className="flex flex-wrap items-center gap-x-2">
             <span className="inline-flex items-center gap-1.5">
               <span
                 className={cn(
@@ -777,22 +780,29 @@ export function UsageDashboard() {
               <>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Up <span className="font-mono tabular-nums text-foreground">{formatUptime(stats.startTime)}</span>
+                  Up <span className="tabular-nums text-foreground">{formatUptime(stats.startTime)}</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>Totals since {new Date(stats.startTime).toLocaleDateString()}</span>
               </>
             )}
-          </p>
-        </div>
-        <ContinuousTabs
-          aria-label="Period"
-          tabs={PERIODS.map(({ id, label }) => ({ id, label }))}
-          activeId={period}
-          onChange={(id) => setPeriod(id as Period)}
-          className="self-start sm:self-auto"
-        />
-      </header>
+          </span>
+        }
+        actions={
+          <Select value={period} onValueChange={(v) => setPeriod(v as Period)}>
+            <SelectTrigger aria-label="Period" className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {PERIODS.map(({ id, label }) => (
+                <SelectItem key={id} value={id}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        }
+      />
 
       {!stats && (liveState === "unreachable" || liveState === "offline") && (
         <div
@@ -901,6 +911,6 @@ export function UsageDashboard() {
           </div>
         </section>
       )}
-    </div>
+    </Page>
   );
 }

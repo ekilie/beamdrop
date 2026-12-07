@@ -1,14 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { AnimateIcon } from "@animate-ui/react/icons";
-import { Check, CircleAlert } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Page, PageHeader } from "@/components/layout/Page";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -277,23 +283,27 @@ export function LogsPage() {
   }, [logs]);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
-      <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">Logs</h1>
-          <p className="mt-1 truncate text-sm text-muted-foreground">
-            <span className="font-mono tabular-nums text-foreground">{total.toLocaleString()}</span> entries
+    <Page className="gap-4">
+      <PageHeader
+        title="Logs"
+        description={
+          <>
+            <span className="tabular-nums text-foreground">{total.toLocaleString()}</span>{" "}
+            {total === 1 ? "entry" : "entries"}
             {logPath && (
               <>
-                {" "}
-                in <span className="font-mono text-xs">{logPath}</span>
+                {" "}in{" "}
+                <span className="font-mono text-xs" title={logPath}>
+                  {logPath.split("/").pop()}
+                </span>
               </>
             )}
-          </p>
-        </div>
+          </>
+        }
+      />
 
-        <div className="flex items-center gap-2">
-          <div className="relative min-w-0 flex-1 md:w-64 md:flex-none">
+      <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 basis-full sm:max-w-sm sm:flex-1 sm:basis-auto">
             <span className="pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2 text-muted-foreground">
               <ActionIcon.search size={16} />
             </span>
@@ -311,100 +321,59 @@ export function LogsPage() {
             </kbd>
           </div>
 
-          <Popover>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <PopoverTrigger asChild>
-                  <AnimateIcon animateOnHover asChild>
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      aria-label={filtersActive ? "Filters (1 active)" : "Filters"}
-                      className="relative"
-                    >
-                      <ActionIcon.filter size={16} />
-                      {filtersActive && (
-                        <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" aria-hidden="true" />
-                      )}
+          <Select value={level} onValueChange={(v) => setLevel(v as Level)}>
+            <SelectTrigger aria-label="Level" className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {LEVELS.map((l) => (
+                <SelectItem key={l.id} value={l.id}>
+                  {l.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <div className="flex h-9 items-center gap-2 px-1">
+            <Switch id="logs-live" checked={live} onCheckedChange={setLive} />
+            <Label htmlFor="logs-live" className="text-sm font-normal">
+              Live tail
+            </Label>
+          </div>
+          <div className="ml-auto">
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" aria-label="More actions">
+                      <ActionIcon.more size={16} />
                     </Button>
-                  </AnimateIcon>
-                </PopoverTrigger>
-              </TooltipTrigger>
-              <TooltipContent>Filters</TooltipContent>
-            </Tooltip>
-            <PopoverContent align="end" className="w-60 p-2">
-              <p className="eyebrow px-2 pb-1.5 pt-1">Level</p>
-              <div role="radiogroup" aria-label="Level" className="flex flex-col">
-                {LEVELS.map((l) => (
-                  <button
-                    key={l.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={level === l.id}
-                    onClick={() => setLevel(l.id)}
-                    className="flex h-8 items-center justify-between rounded-md px-2 text-sm transition-colors duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <span className="flex items-center gap-2">
-                      {l.id === "all" ? (
-                        <span className="w-14" />
-                      ) : (
-                        <LevelBadge level={l.id} />
-                      )}
-                      {l.label}
-                    </span>
-                    {level === l.id && <Check className="size-4 text-primary" strokeWidth={1.75} />}
-                  </button>
-                ))}
-              </div>
-              <div className="mt-2 flex items-center justify-between border-t border-border px-2 pb-1 pt-3">
-                <Label htmlFor="logs-live" className="text-sm font-normal">
-                  Live tail
-                </Label>
-                <Switch id="logs-live" checked={live} onCheckedChange={setLive} />
-              </div>
-            </PopoverContent>
-          </Popover>
-
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="More actions">
-                    <ActionIcon.more size={16} />
-                  </Button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent>More actions</TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={refetchLogs}>
-                <ActionIcon.refresh size={16} />
-                Refresh
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={handleExport} disabled={logs.length === 0}>
-                <ActionIcon.download size={16} />
-                Download as JSON
-              </DropdownMenuItem>
-              {(filtersActive || search) && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={clearFilters}>
-                    <ActionIcon.close size={16} />
-                    Clear filters
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent>More actions</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={refetchLogs}>
+                  <ActionIcon.refresh size={16} />
+                  Refresh
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={handleExport} disabled={logs.length === 0}>
+                  <ActionIcon.download size={16} />
+                  Download as JSON
+                </DropdownMenuItem>
+                {(filtersActive || search) && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={clearFilters}>
+                      <ActionIcon.close size={16} />
+                      Clear filters
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
-      </header>
 
-      {live && (
-        <p className="-mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
-          <span className="inline-block size-1.5 rounded-full bg-success animate-pulse-dot" aria-hidden="true" />
-          Live tail on. Refreshing every {LIVE_INTERVAL / 1000} seconds.
-        </p>
-      )}
 
       <div className="overflow-hidden rounded-lg border border-border bg-card shadow-subtle">
         {error && (
@@ -486,7 +455,7 @@ export function LogsPage() {
           </table>
 
           {!loading && !error && logs.length === 0 && (
-            <div className="dot-grid flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
+            <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
               <PlaceIcon.logs size={24} className="text-muted-foreground" />
               <p className="text-sm text-foreground">
                 {query || filtersActive ? "No entries match these filters." : "No log entries yet."}
@@ -515,7 +484,7 @@ export function LogsPage() {
       </div>
 
       <LogDetail entry={selected} onClose={() => setSelected(null)} />
-    </div>
+    </Page>
   );
 }
 

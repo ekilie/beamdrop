@@ -19,6 +19,16 @@ import { queryKeys } from "@/lib/queryKeys";
 import { ActionIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { FieldError, WarningCallout } from "@/components/management/ManagementKit";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const EVENT_GROUPS: { group: string; prefix: string; events: { value: string; label: string }[] }[] = [
@@ -79,38 +89,15 @@ const hostOf = (value: string) => {
   }
 };
 
-function EventChip({
-  pressed,
-  disabled,
-  onClick,
-  children,
-  title,
-}: {
-  pressed: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-  title?: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      className={cn(
-        "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card",
-        "disabled:cursor-not-allowed disabled:opacity-50",
-        pressed
-          ? "border-primary/40 bg-primary-soft text-primary"
-          : "border-border-strong bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
-      )}
-    >
-      {children}
-    </button>
-  );
+/** "All objects · Share links: created" for the events trigger. */
+function summarizeEvents(selected: string[]): string {
+  if (selected.length === 0) return "Choose events";
+  const parts = EVENT_GROUPS.flatMap(({ group, prefix, events }) => {
+    if (selected.includes(`${prefix}.*`)) return [`All ${group.toLowerCase()}`];
+    const picked = events.filter((e) => selected.includes(e.value)).map((e) => e.label.toLowerCase());
+    return picked.length ? [`${group}: ${picked.join(", ")}`] : [];
+  });
+  return parts.join(" · ");
 }
 
 function isValidUrl(value: string) {
@@ -305,40 +292,53 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
               </div>
             </div>
 
-            <fieldset className="space-y-3">
-              <legend className="mb-2 text-sm font-medium text-foreground">
-                Events{" "}
-                {selectedEvents.length > 0 && (
-                  <span className="font-mono text-xs font-normal text-muted-foreground">
-                    {selectedEvents.length} selected
-                  </span>
-                )}
-              </legend>
-              {EVENT_GROUPS.map(({ group, prefix, events }) => {
-                const all = selectedEvents.includes(`${prefix}.*`);
-                return (
-                  <div key={group} className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-                    <p className="eyebrow w-28 shrink-0">{group}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      <EventChip pressed={all} onClick={() => toggleWildcard(prefix)} title={`${prefix}.*`}>
-                        All
-                      </EventChip>
-                      {events.map((evt) => (
-                        <EventChip
-                          key={evt.value}
-                          pressed={all || selectedEvents.includes(evt.value)}
-                          disabled={all}
-                          onClick={() => toggleEvent(evt.value)}
-                          title={evt.value}
+            <div className="space-y-1.5">
+              <Label htmlFor={`${uid}-events`}>Events</Label>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    id={`${uid}-events`}
+                    type="button"
+                    variant="outline"
+                    className="w-full justify-between px-3 font-normal"
+                  >
+                    <span className={cn("truncate", selectedEvents.length === 0 && "text-muted-foreground")}>
+                      {summarizeEvents(selectedEvents)}
+                    </span>
+                    <ChevronDown className="size-4 shrink-0 opacity-60" strokeWidth={1.75} aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="max-h-80 w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto">
+                  {EVENT_GROUPS.map(({ group, prefix, events }, gi) => {
+                    const all = selectedEvents.includes(`${prefix}.*`);
+                    return (
+                      <DropdownMenuGroup key={group}>
+                        {gi > 0 && <DropdownMenuSeparator />}
+                        <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">{group}</DropdownMenuLabel>
+                        <DropdownMenuCheckboxItem
+                          checked={all}
+                          onSelect={(e) => e.preventDefault()}
+                          onCheckedChange={() => toggleWildcard(prefix)}
                         >
-                          {evt.label}
-                        </EventChip>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </fieldset>
+                          All {group.toLowerCase()}
+                        </DropdownMenuCheckboxItem>
+                        {events.map((evt) => (
+                          <DropdownMenuCheckboxItem
+                            key={evt.value}
+                            checked={all || selectedEvents.includes(evt.value)}
+                            disabled={all}
+                            onSelect={(e) => e.preventDefault()}
+                            onCheckedChange={() => toggleEvent(evt.value)}
+                          >
+                            {evt.label}
+                          </DropdownMenuCheckboxItem>
+                        ))}
+                      </DropdownMenuGroup>
+                    );
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
 
             <FieldError>{formError}</FieldError>
 

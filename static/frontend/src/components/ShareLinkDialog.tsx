@@ -19,7 +19,13 @@ import { describeError, notify } from "@/lib/notify";
 import { queryKeys } from "@/lib/queryKeys";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
-import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ShowQr } from "@/components/watermelon/show-qr";
 import { FieldError, formatDateTime, openExternal } from "@/components/management/ManagementKit";
 
@@ -35,11 +41,11 @@ interface ShareLinkDialogProps {
 
 const EXPIRY_PRESETS = [
   { id: "none", label: "Never" },
-  { id: "1", label: "1h" },
-  { id: "24", label: "24h" },
-  { id: "168", label: "7d" },
-  { id: "720", label: "30d" },
-  { id: "custom", label: "Custom" },
+  { id: "1", label: "In 1 hour" },
+  { id: "24", label: "In 24 hours" },
+  { id: "168", label: "In 7 days" },
+  { id: "720", label: "In 30 days" },
+  { id: "custom", label: "Custom…" },
 ];
 
 interface CreateShareRequest {
@@ -219,16 +225,19 @@ export function ShareLinkDialog({
             )}
 
             <div className="space-y-2">
-              <p id={`${uid}-expiry`} className="text-sm font-medium text-foreground">
-                Expires
-              </p>
-              <ContinuousTabs
-                aria-label="Link expiry"
-                tabs={EXPIRY_PRESETS}
-                activeId={expiryPreset}
-                onChange={setExpiryPreset}
-                className="flex w-full [&>button]:flex-1"
-              />
+              <Label htmlFor={`${uid}-expiry`}>Expires</Label>
+              <Select value={expiryPreset} onValueChange={setExpiryPreset}>
+                <SelectTrigger id={`${uid}-expiry`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {EXPIRY_PRESETS.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               {expiryPreset === "custom" && (
                 <div className="flex items-center gap-2 pt-1">
                   <Input

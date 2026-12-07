@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Check, CircleAlert } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -20,6 +21,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { cn } from "@/lib/utils";
+import { api } from "@/lib/api/client";
+import { describeError } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 
 /*
  * Log entries are untrusted (messages can contain user-supplied paths,
@@ -189,12 +193,6 @@ function LogDetail({ entry, onClose }: { entry: LogEntry | null; onClose: () => 
 /* ------------------------------------------------------------------ */
 
 export function LogsPage() {
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [total, setTotal] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [logPath, setLogPath] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [level, setLevel] = useState<Level>("all");
@@ -202,7 +200,6 @@ export function LogsPage() {
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<LogEntry | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const reqId = useRef(0);
 
   // Debounce the search box into the query.
   useEffect(() => {
@@ -210,45 +207,30 @@ export function LogsPage() {
     return () => window.clearTimeout(id);
   }, [search]);
 
-  const fetchLogs = useCallback(
-    async (quiet = false) => {
-      const id = ++reqId.current;
-      if (!quiet) setLoading(true);
-      try {
-        const params = new URLSearchParams({ limit: String(limit) });
-        if (level !== "all") params.set("level", level);
-        if (query) params.set("search", query);
-        const res = await fetch(`/api/logs?${params}`);
-        if (!res.ok) throw new Error(`The server answered ${res.status}`);
-        const data: LogsResponse = await res.json();
-        if (id !== reqId.current) return;
-        setLogs(Array.isArray(data.logs) ? data.logs : []);
-        setTotal(data.total ?? 0);
-        setHasMore(Boolean(data.hasMore));
-        setLogPath(data.logPath ?? "");
-        setError(null);
-      } catch (err) {
-        if (id !== reqId.current) return;
-        setError(err instanceof Error ? err.message : "Couldn't load logs");
-      } finally {
-        if (id === reqId.current) setLoading(false);
-      }
+  // Live tail refetches on an interval while the tab is visible (React Query
+  // pauses intervals in background tabs). Previous results stay on screen
+  // while a new filter loads.
+  const logsQuery = useQuery({
+    queryKey: [...queryKeys.logs.all, { limit, level, query }] as const,
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (level !== "all") params.set("level", level);
+      if (query) params.set("search", query);
+      return api<LogsResponse>(`/api/logs?${params}`, { signal });
     },
-    [limit, level, query],
-  );
-
-  useEffect(() => {
-    fetchLogs();
-  }, [fetchLogs]);
-
-  // Live tail: quiet refetch while the tab is visible.
-  useEffect(() => {
-    if (!live) return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") fetchLogs(true);
-    }, LIVE_INTERVAL);
-    return () => window.clearInterval(id);
-  }, [live, fetchLogs]);
+    placeholderData: keepPreviousData,
+    refetchInterval: live ? LIVE_INTERVAL : false,
+  });
+  const data = logsQuery.data;
+  const logs = useMemo(() => (Array.isArray(data?.logs) ? data.logs : []), [data]);
+  const total = data?.total ?? 0;
+  const hasMore = Boolean(data?.hasMore);
+  const logPath = data?.logPath ?? "";
+  // First load or a filter change; quiet live-tail refreshes don't count.
+  const loading = logsQuery.isPending || logsQuery.isPlaceholderData;
+  // Shown inline (including failed live-tail refreshes), never as a toast.
+  const error = logsQuery.isError ? describeError(logsQuery.error) : null;
+  const refetchLogs = () => void logsQuery.refetch();
 
   // "/" focuses the filter box.
   useEffect(() => {
@@ -395,7 +377,7 @@ export function LogsPage() {
               <TooltipContent>More actions</TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => fetchLogs()}>
+              <DropdownMenuItem onSelect={refetchLogs}>
                 <ActionIcon.refresh size={16} />
                 Refresh
               </DropdownMenuItem>
@@ -431,8 +413,8 @@ export function LogsPage() {
               <CircleAlert className="size-4" strokeWidth={1.75} aria-hidden="true" />
               Couldn't load logs. {error}
             </span>
-            <Button variant="ghost" size="sm" onClick={() => fetchLogs()}>
-              Retry
+            <Button variant="ghost" size="sm" onClick={refetchLogs} disabled={logsQuery.isFetching}>
+              Try again
             </Button>
           </div>
         )}

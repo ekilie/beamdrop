@@ -636,7 +636,12 @@ export default function ApiDocsPage() {
 
   // One language choice drives every sample on the page, and is remembered.
   const [lang, setLangState] = useState<Lang>(() => {
-    const saved = typeof localStorage !== "undefined" ? localStorage.getItem(LANG_KEY) : null;
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(LANG_KEY);
+    } catch {
+      // Storage blocked (privacy mode, sandboxed frame): fall back to curl.
+    }
     return saved === "js" || saved === "python" || saved === "curl" ? saved : "curl";
   });
   const setLang = (l: Lang) => {
@@ -644,7 +649,7 @@ export default function ApiDocsPage() {
     try {
       localStorage.setItem(LANG_KEY, l);
     } catch {
-      // ignore
+      // Storage blocked or full: the choice still applies for this visit.
     }
   };
 

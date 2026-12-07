@@ -2,6 +2,7 @@
 
 import { X, Link, QrCode } from 'lucide-react';
 import { copyText } from '@/lib/clipboard';
+import { notify } from '@/lib/notify';
 import {
   AnimatePresence,
   motion,
@@ -124,7 +125,12 @@ export const ShowQr = ({
                             setIsCopied(true);
                             onCopy?.();
                           })
-                          .catch(() => {});
+                          .catch(() => {
+                            notify.error("Couldn't copy the link", undefined, {
+                              description:
+                                "Your browser blocked clipboard access. Scan the QR code instead, or copy the link by hand.",
+                            });
+                          });
                       }}
                       layout
                     >

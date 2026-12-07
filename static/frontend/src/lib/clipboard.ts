@@ -22,5 +22,5 @@ export async function copyText(text: string): Promise<void> {
   ta.select();
   const ok = document.execCommand("copy");
   host.removeChild(ta);
-  if (!ok) throw new Error("copy failed");
+  if (!ok) throw new Error("The browser blocked clipboard access.");
 }

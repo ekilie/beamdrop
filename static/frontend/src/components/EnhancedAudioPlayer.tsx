@@ -28,6 +28,29 @@ import { cn } from "@/lib/utils";
 /* Shared media pieces (also used by EnhancedVideoPlayer)                    */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * Turns a media element's MediaError into a reason plus what to do next. The
+ * caller shows it inline next to a download fallback.
+ */
+export function describeMediaError(
+  error: MediaError | null | undefined,
+  kind: "audio" | "video",
+): string {
+  const noun = kind === "audio" ? "audio file" : "video";
+  switch (error?.code) {
+    case 1: // MEDIA_ERR_ABORTED
+      return `Loading the ${noun} was stopped before it finished. Close and reopen the preview, or download it instead.`;
+    case 2: // MEDIA_ERR_NETWORK
+      return `The ${noun} stopped loading because of a network problem. Check your connection, or download it instead.`;
+    case 3: // MEDIA_ERR_DECODE
+      return `This ${noun} is damaged or uses an encoding your browser can't decode. Download it to open it in another app.`;
+    case 4: // MEDIA_ERR_SRC_NOT_SUPPORTED (also reported when the server refuses the file)
+      return `Your browser can't play this format, or the file is no longer available. Download it to open it in another app.`;
+    default:
+      return `Your browser couldn't play this ${noun}. Download it to open it in another app.`;
+  }
+}
+
 export function formatTimecode(time: number, forceHours = false): string {
   if (!Number.isFinite(time) || time < 0) time = 0;
   const hours = Math.floor(time / 3600);
@@ -167,6 +190,9 @@ export function useMediaControls(
     const m = mediaRef.current;
     if (!m) return;
     if (m.paused || m.ended) {
+      // Rejections here are either an interrupted play() (AbortError, e.g. a
+      // quick pause) or an unplayable source, which the element reports
+      // through its own error event (see describeMediaError).
       m.play().catch(() => {});
     } else {
       m.pause();
@@ -392,7 +418,8 @@ interface EnhancedAudioPlayerProps {
   src: string;
   fileName: string;
   onLoadedData: () => void;
-  onError: () => void;
+  /** Called with a reason and next step when the file can't be played. */
+  onError: (message: string) => void;
 }
 
 export function EnhancedAudioPlayer({
@@ -418,7 +445,7 @@ export function EnhancedAudioPlayer({
         src={src}
         preload="metadata"
         onLoadedMetadata={onLoadedData}
-        onError={onError}
+        onError={(e) => onError(describeMediaError(e.currentTarget.error, "audio"))}
         {...c.mediaProps}
       />
 

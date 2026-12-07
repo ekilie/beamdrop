@@ -62,6 +62,12 @@ func New(sharedDir string, flags config.Flags) *Server {
 		authMiddleware:  auth.NewAuthMiddleware(passwordService),
 		rateLimiter:     middleware.NewRateLimiter(rlConfig),
 	}
+	// MCP clients authenticate with an API key signature and never hold a web
+	// session, so with API auth on, /api/mcp must not also need a login (#167).
+	// With API auth off the session check stays, so -p still protects it.
+	if flags.APIAuth {
+		s.authMiddleware.AllowAPIKeyRoute("/api/mcp")
+	}
 	s.setupRoutes()
 	return s
 }

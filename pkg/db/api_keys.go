@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/ekilie/beamdrop/pkg/crypto"
@@ -161,4 +163,42 @@ func DisableAPIKey(accessKeyID string) error {
 // DecryptSecretKey decrypts the stored encrypted secret key.
 func DecryptSecretKey(apiKey *APIKey) (string, error) {
 	return crypto.Decrypt(apiKey.SecretKey, crypto.GetEncryptionKey())
+}
+
+// NormalizePermissions validates a comma-separated permission list and returns
+// it in the canonical form the API key middleware reads: "read", "write" or
+// "read,write". An empty list means "read,write". Both the REST key endpoint
+// and the MCP create_api_key tool store permissions through this.
+func NormalizePermissions(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "read,write", nil
+	}
+
+	hasRead := false
+	hasWrite := false
+
+	for _, part := range strings.Split(trimmed, ",") {
+		switch strings.ToLower(strings.TrimSpace(part)) {
+		case "read":
+			hasRead = true
+		case "write":
+			hasWrite = true
+		case "":
+			// Ignore empty entries.
+		default:
+			return "", fmt.Errorf("permissions must only include read and/or write")
+		}
+	}
+
+	if !hasRead && !hasWrite {
+		return "", fmt.Errorf("permissions must include read and/or write")
+	}
+	if hasRead && hasWrite {
+		return "read,write", nil
+	}
+	if hasRead {
+		return "read", nil
+	}
+	return "write", nil
 }

@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -386,6 +385,16 @@ func (s *Server) toolCreatePresignedURL(args map[string]any) (*CallToolResult, e
 		return errorResult("Method must be GET or PUT"), nil
 	}
 
+	// Fail now rather than hand out a link that only fails when opened (#168):
+	// a download needs the object, an upload needs the bucket.
+	if method == "GET" {
+		if _, err := s.objectManager.HeadObject(bucket, key); err != nil {
+			return storageError(err), nil
+		}
+	} else if !s.bucketManager.BucketExists(bucket) {
+		return errorResult("Bucket not found"), nil
+	}
+
 	var expiresIn *time.Duration
 	if v, ok := args["expiresIn"]; ok {
 		if n, ok := v.(float64); ok && n > 0 {
@@ -502,7 +511,7 @@ func (s *Server) registerKeyTools() {
 			Properties: map[string]Property{
 				"name":        {Type: "string", Description: "Human-readable name for the key"},
 				"bucketScope": {Type: "string", Description: "Restrict key to a specific bucket (omit for all)"},
-				"permissions": {Type: "array", Description: "Allowed actions: read, write, or both", Items: &Property{Type: "string"}},
+				"permissions": {Type: "array", Description: `Allowed actions: ["read"], ["write"] or ["read","write"]. Defaults to both.`, Items: &Property{Type: "string"}},
 			},
 		},
 	}, s.toolCreateAPIKey)
@@ -513,9 +522,10 @@ func (s *Server) registerKeyTools() {
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
-				"accessKeyId": {Type: "string", Description: "Access key ID to delete (BDK_...)"},
+				"access_key_id": {Type: "string", Description: "Access key ID to delete (BDK_...), as returned by list_api_keys"},
+				"accessKeyId":   {Type: "string", Description: "Deprecated alias of access_key_id"},
 			},
-			Required: []string{"accessKeyId"},
+			Required: []string{"access_key_id"},
 		},
 	}, s.toolDeleteAPIKey)
 }
@@ -545,11 +555,17 @@ func (s *Server) toolCreateAPIKey(args map[string]any) (*CallToolResult, error) 
 	name := strArg(args, "name", "mcp-generated")
 	bucketScope := strArg(args, "bucketScope", "")
 
-	perms := strSliceArg(args, "permissions")
-	permStr := ""
-	if len(perms) > 0 {
-		data, _ := json.Marshal(perms)
-		permStr = string(data)
+	// Accept the schema's array (["read"]) and a comma-separated string
+	// ("read,write"), and store the same canonical form as POST /api/v1/keys.
+	// Storing the raw JSON array produced keys that authorized nothing, and a
+	// string was ignored and became full access (#167).
+	raw := strArg(args, "permissions", "")
+	if perms := strSliceArg(args, "permissions"); perms != nil {
+		raw = strings.Join(perms, ",")
+	}
+	permStr, err := db.NormalizePermissions(raw)
+	if err != nil {
+		return errorResult(err.Error()), nil
 	}
 
 	key, secret, err := db.CreateAPIKey(name, permStr, bucketScope, nil)
@@ -572,9 +588,11 @@ func (s *Server) toolCreateAPIKey(args map[string]any) (*CallToolResult, error) 
 }
 
 func (s *Server) toolDeleteAPIKey(args map[string]any) (*CallToolResult, error) {
-	accessKeyID := strArg(args, "accessKeyId", "")
+	// list_api_keys and create_api_key return access_key_id; accept that name
+	// as well as the original accessKeyId (#168).
+	accessKeyID := strArg(args, "access_key_id", strArg(args, "accessKeyId", ""))
 	if accessKeyID == "" {
-		return errorResult("Missing required argument: accessKeyId"), nil
+		return errorResult("Missing required argument: access_key_id"), nil
 	}
 
 	if err := db.DeleteAPIKey(accessKeyID); err != nil {

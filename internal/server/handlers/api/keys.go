@@ -2,10 +2,8 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/ekilie/beamdrop/internal"
@@ -95,7 +93,7 @@ func (h *KeysHandler) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	permissions, err := normalizePermissions(req.Permissions)
+	permissions, err := db.NormalizePermissions(req.Permissions)
 	if err != nil {
 		errors.InvalidRequest(err.Error()).WriteHTTPResponse(w)
 		return
@@ -150,38 +148,4 @@ func (h *KeysHandler) deleteKey(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("API key deleted", "access_key_id", accessKeyID)
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func normalizePermissions(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "read,write", nil
-	}
-
-	hasRead := false
-	hasWrite := false
-
-	for _, part := range strings.Split(trimmed, ",") {
-		switch strings.ToLower(strings.TrimSpace(part)) {
-		case "read":
-			hasRead = true
-		case "write":
-			hasWrite = true
-		case "":
-			// Ignore empty entries.
-		default:
-			return "", fmt.Errorf("permissions must only include read and/or write")
-		}
-	}
-
-	if !hasRead && !hasWrite {
-		return "", fmt.Errorf("permissions must include read and/or write")
-	}
-	if hasRead && hasWrite {
-		return "read,write", nil
-	}
-	if hasRead {
-		return "read", nil
-	}
-	return "write", nil
 }

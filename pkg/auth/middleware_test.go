@@ -248,3 +248,19 @@ func TestMiddleware_ReturnsRequireAuth(t *testing.T) {
 		t.Fatalf("expected 401 from Middleware wrapper, got %d", w.Code)
 	}
 }
+
+// #167: an API-key route skips the session check only once it is allowed,
+// which the server does only while API key auth is enabled.
+func TestAllowAPIKeyRoute(t *testing.T) {
+	m := NewAuthMiddleware(NewPasswordService(""))
+	if m.IsPublicRoute("/api/mcp") {
+		t.Fatal("/api/mcp must need a session until allowed")
+	}
+	m.AllowAPIKeyRoute("/api/mcp")
+	if !m.IsPublicRoute("/api/mcp") {
+		t.Fatal("/api/mcp should skip the session check once allowed")
+	}
+	if m.IsPublicRoute("/api/mcp/other") {
+		t.Fatal("only the exact path is allowed")
+	}
+}

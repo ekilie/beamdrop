@@ -35,6 +35,16 @@ var StaticPrefixes = []string{
 // AuthMiddleware handles authentication for protected routes
 type AuthMiddleware struct {
 	passwordService *PasswordService
+	// apiKeyRoutes are exact paths that authenticate with their own API key
+	// (HMAC) middleware and must not also require a web session.
+	apiKeyRoutes []string
+}
+
+// AllowAPIKeyRoute exempts an exact path from the session check because its
+// handler authenticates requests with an API key signature instead. Only call
+// it when that API key check is actually enabled.
+func (m *AuthMiddleware) AllowAPIKeyRoute(path string) {
+	m.apiKeyRoutes = append(m.apiKeyRoutes, path)
 }
 
 // NewAuthMiddleware creates a new auth middleware
@@ -48,6 +58,12 @@ func NewAuthMiddleware(ps *PasswordService) *AuthMiddleware {
 func (m *AuthMiddleware) IsPublicRoute(path string) bool {
 	// Check exact matches
 	for _, route := range PublicRoutes {
+		if path == route {
+			return true
+		}
+	}
+
+	for _, route := range m.apiKeyRoutes {
 		if path == route {
 			return true
 		}

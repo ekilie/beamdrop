@@ -152,10 +152,6 @@ const Login = () => {
               </Button>
             </AnimateIcon>
           </form>
-
-          <p className="mt-10 border-t border-border pt-4 font-mono text-2xs leading-relaxed text-muted-foreground">
-            Session kept in an HttpOnly cookie for 24h. Signing out ends it on the server.
-          </p>
         </div>
       </main>
     </div>

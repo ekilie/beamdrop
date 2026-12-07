@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import {
   Dialog,
@@ -12,12 +13,21 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { toApiError } from "@/lib/api/errors";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
-import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ShowQr } from "@/components/watermelon/show-qr";
-import { formatDateTime, openExternal } from "@/components/management/ManagementKit";
+import { FieldError, formatDateTime, openExternal } from "@/components/management/ManagementKit";
 
 interface ShareLinkDialogProps {
   open: boolean;
@@ -25,18 +35,30 @@ interface ShareLinkDialogProps {
   fileName: string;
   currentPath: string;
   isDir?: boolean;
-  /** Called after a link is created (e.g. to refresh a list). */
+  /** Called after a link is created. The shares list refreshes on its own. */
   onCreated?: () => void;
 }
 
 const EXPIRY_PRESETS = [
   { id: "none", label: "Never" },
-  { id: "1", label: "1h" },
-  { id: "24", label: "24h" },
-  { id: "168", label: "7d" },
-  { id: "720", label: "30d" },
-  { id: "custom", label: "Custom" },
+  { id: "1", label: "In 1 hour" },
+  { id: "24", label: "In 24 hours" },
+  { id: "168", label: "In 7 days" },
+  { id: "720", label: "In 30 days" },
+  { id: "custom", label: "Custom…" },
 ];
+
+interface CreateShareRequest {
+  path: string;
+  password?: string;
+  expiresIn?: number;
+}
+
+interface CreateShareResponse {
+  url: string;
+  downloadUrl: string;
+  expiresAt?: string | null;
+}
 
 interface CreatedShare {
   url: string;
@@ -74,14 +96,15 @@ export function ShareLinkDialog({
   onCreated,
 }: ShareLinkDialogProps) {
   const uid = useId();
+  const queryClient = useQueryClient();
   const [created, setCreated] = useState<CreatedShare | null>(null);
   const [password, setPassword] = useState("");
   const [customHours, setCustomHours] = useState("");
   const [expiryPreset, setExpiryPreset] = useState("none");
-  const [isGenerating, setIsGenerating] = useState(false);
   // When opened without a target (e.g. from the shares page), ask for a path.
   const pickPath = !fileName;
   const [manualPath, setManualPath] = useState("");
+  const [pathError, setPathError] = useState<string | null>(null);
   const manualTarget = manualPath.trim().replace(/^\/+/, "");
 
   const expiryHours = (): number => {
@@ -93,46 +116,47 @@ export function ShareLinkDialog({
   const customInvalid =
     expiryPreset === "custom" && !(parseFloat(customHours) > 0);
 
-  const generateShareLink = async () => {
-    if (customInvalid || (pickPath && !manualTarget)) return;
-    setIsGenerating(true);
-    try {
-      const filePath = pickPath
-        ? manualTarget
-        : currentPath === "." || !currentPath
-          ? fileName
-          : `${currentPath}/${fileName}`;
-      const body: { path: string; password?: string; expiresIn?: number } = { path: filePath };
-      if (password) body.password = password;
-      const hours = expiryHours();
-      if (!Number.isNaN(hours) && hours > 0) body.expiresIn = Math.round(hours * 3600);
-
-      const response = await fetch("/api/shares", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) throw new Error("create failed");
-
-      const data = await response.json();
+  const createMutation = useMutation({
+    mutationFn: (body: CreateShareRequest) =>
+      api<CreateShareResponse>("/api/shares", { method: "POST", json: body }),
+    onSuccess: (data, body) => {
       setCreated({
         url: data.url,
         downloadUrl: data.downloadUrl,
         expiresAt: data.expiresAt || null,
-        hasPassword: !!password,
+        hasPassword: !!body.password,
       });
       // Don't keep the plaintext password around once the link exists.
       setPassword("");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.shares.all });
       onCreated?.();
-    } catch {
-      toast({
-        title: "Couldn't create share link",
-        description: "Check your connection and try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsGenerating(false);
-    }
+    },
+    onError: (err, body) => {
+      const e = toApiError(err);
+      // A bad or missing path belongs next to the path field when there is one.
+      if (pickPath && (e.kind === "validation" || e.kind === "not_found" || e.kind === "permission")) {
+        setPathError(describeError(e));
+        return;
+      }
+      const name = body.path.split("/").filter(Boolean).pop() || body.path;
+      notify.error(`Couldn't create a share link to ${name}`, e);
+    },
+  });
+  const isGenerating = createMutation.isPending;
+
+  const generateShareLink = () => {
+    if (isGenerating || customInvalid || (pickPath && !manualTarget)) return;
+    setPathError(null);
+    const filePath = pickPath
+      ? manualTarget
+      : currentPath === "." || !currentPath
+        ? fileName
+        : `${currentPath}/${fileName}`;
+    const body: CreateShareRequest = { path: filePath };
+    if (password) body.password = password;
+    const hours = expiryHours();
+    if (!Number.isNaN(hours) && hours > 0) body.expiresIn = Math.round(hours * 3600);
+    createMutation.mutate(body);
   };
 
   const reset = () => {
@@ -141,6 +165,8 @@ export function ShareLinkDialog({
     setCustomHours("");
     setExpiryPreset("none");
     setManualPath("");
+    setPathError(null);
+    createMutation.reset();
   };
 
   const handleOpenChange = (next: boolean) => {
@@ -174,7 +200,7 @@ export function ShareLinkDialog({
             className="space-y-5"
             onSubmit={(e) => {
               e.preventDefault();
-              void generateShareLink();
+              generateShareLink();
             }}
           >
             {pickPath && (
@@ -184,25 +210,34 @@ export function ShareLinkDialog({
                   id={`${uid}-path`}
                   placeholder="photos/2026/trip.zip"
                   value={manualPath}
-                  onChange={(e) => setManualPath(e.target.value)}
+                  onChange={(e) => {
+                    setManualPath(e.target.value);
+                    setPathError(null);
+                  }}
+                  aria-invalid={!!pathError}
+                  aria-describedby={pathError ? `${uid}-path-error` : undefined}
                   className="font-mono"
                   autoFocus
                   required
                 />
+                <FieldError id={`${uid}-path-error`}>{pathError}</FieldError>
               </div>
             )}
 
             <div className="space-y-2">
-              <p id={`${uid}-expiry`} className="text-sm font-medium text-foreground">
-                Expires
-              </p>
-              <ContinuousTabs
-                aria-label="Link expiry"
-                tabs={EXPIRY_PRESETS}
-                activeId={expiryPreset}
-                onChange={setExpiryPreset}
-                className="flex w-full [&>button]:flex-1"
-              />
+              <Label htmlFor={`${uid}-expiry`}>Expires</Label>
+              <Select value={expiryPreset} onValueChange={setExpiryPreset}>
+                <SelectTrigger id={`${uid}-expiry`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {EXPIRY_PRESETS.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               {expiryPreset === "custom" && (
                 <div className="flex items-center gap-2 pt-1">
                   <Input

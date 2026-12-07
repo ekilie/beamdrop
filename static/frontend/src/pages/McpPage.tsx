@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { Page, PageHeader } from "@/components/layout/Page";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { ActionIcon, PlaceIcon, StatusIcon } from "@/components/icons/actions";
 import { copyText } from "@/lib/clipboard";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 
 interface MCPInfo {
   protocol: string;
@@ -66,20 +69,17 @@ const TOOL_GROUPS: { group: string; tools: { name: string; desc: string }[] }[] 
 const TOOL_COUNT = TOOL_GROUPS.reduce((n, g) => n + g.tools.length, 0);
 
 export default function McpPage() {
-  const [info, setInfo] = useState<MCPInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const infoQuery = useQuery({
+    queryKey: queryKeys.mcp.info,
+    queryFn: ({ signal }) => api<MCPInfo>("/api/mcp", { signal }),
+    staleTime: 5 * 60_000,
+  });
+  const info = infoQuery.data ?? null;
+  // A failed first load is shown inline; with info already shown, a failed
+  // background refresh keeps the last known details.
+  const error = infoQuery.isError && !info ? describeError(infoQuery.error) : null;
 
   const mcpUrl = `${window.location.origin}/api/mcp`;
-
-  useEffect(() => {
-    fetch("/api/mcp")
-      .then((res) => {
-        if (!res.ok) throw new Error(`The server answered ${res.status}`);
-        return res.json();
-      })
-      .then(setInfo)
-      .catch((e: Error) => setError(e.message));
-  }, []);
 
   const config = JSON.stringify(
     {
@@ -100,18 +100,20 @@ export default function McpPage() {
   const copyUrl = async () => {
     try {
       await copyText(mcpUrl);
-      toast({ title: "Endpoint URL copied" });
+      notify.info("Endpoint URL copied", { description: mcpUrl });
     } catch {
-      toast({ title: "Couldn't copy", description: "Select the URL and copy it manually.", variant: "destructive" });
+      notify.error("Couldn't copy the endpoint URL", undefined, {
+        description: "Your browser blocked clipboard access. Select the URL and copy it manually.",
+      });
     }
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
-      <header className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-semibold">MCP server</h1>
+    <Page width="reading">
+      <PageHeader
+        title="MCP server"
+        meta={
+          <>
             {info && (
               <Badge variant="success">
                 <StatusIcon.success size={12} />
@@ -124,50 +126,48 @@ export default function McpPage() {
                 Unavailable
               </Badge>
             )}
-          </div>
-          <p className="mt-1 max-w-[68ch] text-sm text-muted-foreground">
-            Lets AI agents such as Claude or Copilot manage buckets, files and share links on this server through the
-            Model Context Protocol, authenticated with your API keys.
-          </p>
-        </div>
-
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label="More actions">
-                  <ActionIcon.more size={16} />
-                </Button>
-              </DropdownMenuTrigger>
-            </TooltipTrigger>
-            <TooltipContent>More actions</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={copyUrl}>
-              <ActionIcon.copyLink size={16} />
-              Copy endpoint URL
-            </DropdownMenuItem>
-            <DropdownMenuItem asChild>
-              <Link to="/api-docs">
-                <PlaceIcon.apiDocs size={16} />
-                API docs
-              </Link>
-            </DropdownMenuItem>
-            <DropdownMenuItem asChild>
-              <a href="/llms.txt" target="_blank" rel="noreferrer">
-                <ActionIcon.openExternal size={16} />
-                Open llms.txt
-              </a>
-            </DropdownMenuItem>
-            <DropdownMenuItem asChild>
-              <Link to="/api-keys">
-                <PlaceIcon.apiKeys size={16} />
-                Manage API keys
-              </Link>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </header>
+          </>
+        }
+        description="Lets AI agents such as Claude or Copilot manage buckets, files and share links on this server through the Model Context Protocol, authenticated with your API keys."
+        actions={
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" aria-label="More actions">
+                      <ActionIcon.more size={16} />
+                    </Button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent>More actions</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={copyUrl}>
+                  <ActionIcon.copyLink size={16} />
+                  Copy endpoint URL
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/api-docs">
+                    <PlaceIcon.apiDocs size={16} />
+                    API docs
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <a href="/llms.txt" target="_blank" rel="noreferrer">
+                    <ActionIcon.openExternal size={16} />
+                    Open llms.txt
+                  </a>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/api-keys">
+                    <PlaceIcon.apiKeys size={16} />
+                    Manage API keys
+                  </Link>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+        }
+      />
 
       {/* Connection */}
       <section className="rounded-lg border border-border bg-card shadow-subtle">
@@ -211,10 +211,15 @@ export default function McpPage() {
         </dl>
 
         {error && (
-          <p role="alert" className="flex items-center gap-2 border-t border-border bg-destructive/10 px-5 py-2.5 text-sm text-destructive">
-            <StatusIcon.error size={16} />
-            Couldn't reach the MCP endpoint. {error}
-          </p>
+          <div role="alert" className="flex items-center justify-between gap-3 border-t border-border bg-destructive/10 px-5 py-2.5 text-sm text-destructive">
+            <span className="flex items-center gap-2">
+              <StatusIcon.error size={16} />
+              Couldn't reach the MCP endpoint. {error}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => void infoQuery.refetch()} disabled={infoQuery.isFetching}>
+              Try again
+            </Button>
+          </div>
         )}
 
         <p className="border-t border-border px-5 py-3 text-xs text-muted-foreground">
@@ -244,7 +249,7 @@ export default function McpPage() {
           </tbody>
         </table>
       </section>
-    </div>
+    </Page>
   );
 }
 

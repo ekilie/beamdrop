@@ -24,7 +24,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   const filtering = !!searchTerm?.trim();
 
   return (
-    <div className="dot-grid flex animate-fade-in flex-col items-center justify-center rounded-lg px-6 py-16 text-center">
+    <div className="flex animate-fade-in flex-col items-center justify-center rounded-lg px-6 py-16 text-center">
       <span className="mb-4 grid size-12 place-items-center rounded-lg border border-border bg-card text-muted-foreground shadow-subtle">
         {filtering ? <ActionIcon.search size={22} /> : <PlaceIcon.files size={22} />}
       </span>

@@ -8,7 +8,9 @@ import { Logo } from "@/components/brand/Logo";
 import { MeshPanel, CaptionCarousel } from "@/components/brand/MeshHero";
 import { LOGIN_GLYPHS } from "@/components/brand/FloatingFileGlyphs";
 import { PasswordField, useCooldown, pluralSeconds } from "@/components/brand/PasswordField";
-import { useAuth } from "@/context/auth";
+import { useAuth, type LoginResult } from "@/context/auth";
+import { ApiError } from "@/lib/api/errors";
+import { describeError } from "@/lib/notify";
 
 const CAPTIONS = [
   "Drop a file. Beam it to any device on your network.",
@@ -41,8 +43,15 @@ const Login = () => {
 
     setError(null);
     setSubmitting(true);
-    const result = await login(password);
-    setSubmitting(false);
+    let result: LoginResult;
+    try {
+      result = await login(password);
+    } catch {
+      // login() reports failures as results; a throw here is unexpected.
+      result = { status: "server" };
+    } finally {
+      setSubmitting(false);
+    }
 
     switch (result.status) {
       case "ok":
@@ -55,10 +64,26 @@ const Login = () => {
         setError({ kind: "rate_limited", seconds: result.retryAfter });
         break;
       case "network":
-        setError({ kind: "message", text: "Couldn't reach the server. Check your connection and try again." });
+        // Distinguish "this device is offline" from "the server is down".
+        setError({
+          kind: "message",
+          text: describeError(new ApiError({ kind: navigator.onLine ? "unreachable" : "offline" })),
+        });
         break;
-      default:
-        setError({ kind: "message", text: "Something went wrong on the server. Try again in a moment." });
+      default: {
+        // A short server message (e.g. a stale security token) is more useful
+        // than a generic line; never show HTML pages or long bodies.
+        const msg = result.message?.trim();
+        const specific = msg && msg.length <= 200 && !msg.startsWith("<");
+        setError({
+          kind: "message",
+          text: msg && /csrf/i.test(msg)
+            ? describeError(new ApiError({ kind: "csrf" }))
+            : specific
+            ? msg.replace(/\.?$/, ". Try again in a moment.")
+            : "Something went wrong on the server. Try again in a moment.",
+        });
+      }
     }
   };
 

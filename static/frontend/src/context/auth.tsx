@@ -1,4 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { errorFromResponse } from "@/lib/api/errors";
+import { SESSION_EXPIRED_EVENT } from "@/lib/api/client";
+import { notify } from "@/lib/notify";
 
 /**
  * Outcome of a login attempt. The session itself lives in an HttpOnly,
@@ -49,6 +53,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [isAuthenticated, setIsAuthenticated] = useState(false);
     const [isAuthEnabled, setIsAuthEnabled] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
+    const queryClient = useQueryClient();
 
     // One-time cleanup: purge any token an older build left in localStorage,
     // where any injected script could read it.
@@ -63,21 +68,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const checkAuthStatus = useCallback(async () => {
         try {
             const response = await fetch("/auth/status", { credentials: "same-origin" });
-            if (response.ok) {
-                const data = await response.json();
-                setIsAuthEnabled(Boolean(data.authEnabled));
-                setIsAuthenticated(Boolean(data.authenticated));
-            }
+            if (!response.ok) throw await errorFromResponse(response);
+            const data = await response.json();
+            setIsAuthEnabled(Boolean(data.authEnabled));
+            setIsAuthenticated(Boolean(data.authenticated));
         } catch (error) {
-            console.error("Failed to check auth status:", error);
+            notify.error("Couldn't check your session", error, {
+                retry: () => void checkAuthStatusRef.current(),
+            });
         } finally {
             setIsLoading(false);
         }
     }, []);
 
+    const checkAuthStatusRef = useRef(checkAuthStatus);
+    checkAuthStatusRef.current = checkAuthStatus;
+
     useEffect(() => {
         checkAuthStatus();
     }, [checkAuthStatus]);
+
+    // Any API call that gets a 401 (lib/api/client.ts) means the session
+    // ended server-side: drop cached data and return to the sign-in screen,
+    // announcing it once instead of failing each request separately.
+    useEffect(() => {
+        const onExpired = () => {
+            if (!isAuthEnabled || !isAuthenticated) return;
+            setIsAuthenticated(false);
+            queryClient.clear();
+            notify.warning("You've been signed out", {
+                id: "session-expired",
+                description: "Your session expired. Sign in again to pick up where you left off.",
+            });
+        };
+        window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+        return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    }, [isAuthEnabled, isAuthenticated, queryClient]);
 
     const login = useCallback(async (password: string): Promise<LoginResult> => {
         let response: Response;
@@ -90,8 +116,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ password }),
             });
-        } catch (error) {
-            console.error("Login request failed:", error);
+        } catch {
             return { status: "network" };
         }
 
@@ -125,13 +150,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const logout = useCallback(async (): Promise<void> => {
         try {
-            await fetch("/auth/logout", { method: "POST", credentials: "same-origin" });
-        } catch (error) {
-            console.error("Logout failed:", error);
+            const response = await fetch("/auth/logout", { method: "POST", credentials: "same-origin" });
+            if (!response.ok) throw await errorFromResponse(response);
+        } catch {
+            notify.warning("Signed out on this device", {
+                description:
+                    "Couldn't reach the server to end the session there. It expires on its own within 24 hours.",
+            });
         } finally {
             setIsAuthenticated(false);
+            queryClient.clear();
         }
-    }, []);
+    }, [queryClient]);
 
     return (
         <AuthContext.Provider

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Folder, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,7 +13,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ActionIcon, StatusIcon } from "@/components/icons/actions";
-import { cn, formatModTime, getFileIcon, getFileTone, readErrorMessage, FOLDER_TONE } from "@/lib/utils";
+import { cn, formatModTime, getFileIcon, getFileTone, FOLDER_TONE } from "@/lib/utils";
+import { api } from "@/lib/api/client";
+import { describeError } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { dirname, displayPath } from "@/lib/filePath";
 
 interface SearchResult {
@@ -50,47 +54,46 @@ export function AdvancedSearch({
 }: AdvancedSearchProps) {
   const [query, setQuery] = useState(initialQuery);
   const [inThisFolder, setInThisFolder] = useState(false);
-  const [isSearching, setIsSearching] = useState(false);
-  const [results, setResults] = useState<SearchResult[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  /** The search that was last submitted; results follow it, not the live input. */
+  const [submitted, setSubmitted] = useState<{ q: string; scope: string } | null>(null);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     if (open) {
       setQuery(initialQuery);
-      setResults(null);
-      setError(null);
+      setSubmitted(null);
       setInThisFolder(false);
     }
   }, [open, initialQuery]);
 
   const scope = inThisFolder && currentPath !== "." ? currentPath : ".";
 
-  const handleSearch = async (e?: React.FormEvent) => {
+  const search = useQuery({
+    queryKey: queryKeys.files.search(submitted?.q ?? "", submitted?.scope ?? "."),
+    queryFn: async ({ signal }) => {
+      const { q, scope: path } = submitted ?? { q: "", scope: "." };
+      const params = new URLSearchParams({ q });
+      if (path !== ".") params.set("path", path);
+      const data = await api<{ results?: SearchResult[] | null }>(`/search?${params.toString()}`, { signal });
+      return data.results ?? [];
+    },
+    enabled: open && !!submitted,
+    // Keep the previous results on screen while a new search runs.
+    placeholderData: (previous) => previous,
+  });
+  const isSearching = search.isFetching;
+  const results = submitted && search.data && !search.isError ? search.data : null;
+  // Errors replace the results inline; a failed search is not worth a toast.
+  const error = submitted && search.isError && !search.isFetching ? describeError(search.error) : null;
+
+  const handleSearch = (e?: React.FormEvent) => {
     e?.preventDefault();
     const q = query.trim();
     if (!q || isSearching) return;
-
-    setIsSearching(true);
-    setError(null);
-    try {
-      const params = new URLSearchParams({ q });
-      if (scope !== ".") params.set("path", scope);
-      const response = await fetch(`/search?${params.toString()}`);
-      if (!response.ok) {
-        setError(await readErrorMessage(response, "Search failed."));
-        setResults(null);
-        return;
-      }
-      const data = await response.json();
-      setResults(data.results ?? []);
-      setActive(0);
-    } catch {
-      setError("Check your connection and try again.");
-    } finally {
-      setIsSearching(false);
-    }
+    setActive(0);
+    if (submitted && submitted.q === q && submitted.scope === scope) void search.refetch();
+    else setSubmitted({ q, scope });
   };
 
   const openResult = (result: SearchResult) => {
@@ -156,8 +159,11 @@ export function AdvancedSearch({
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin" aria-live="polite">
           {error && (
             <p className="flex items-center gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
-              <StatusIcon.error size={16} />
-              {error}
+              <StatusIcon.error size={16} className="shrink-0" />
+              <span className="flex-1">{error}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => void search.refetch()}>
+                Try again
+              </Button>
             </p>
           )}
 

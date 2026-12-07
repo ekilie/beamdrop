@@ -155,55 +155,6 @@ export const getFileIcon = (filename: string, className: string = "size-4"): Rea
 };
 
 /* ------------------------------------------------------------------ */
-/* Errors                                                              */
-/* ------------------------------------------------------------------ */
-
-/**
- * Extracts a human message from any of the backend's error shapes:
- * `{ error: { message } }` (structured), `{ error: "..." }` (legacy) or `{ message }`.
- */
-export const extractErrorMessage = (body: unknown, fallback: string): string => {
-  if (!body || typeof body !== "object") return fallback;
-  const b = body as { error?: unknown; message?: unknown };
-  if (typeof b.error === "string" && b.error) return b.error;
-  if (b.error && typeof b.error === "object") {
-    const m = (b.error as { message?: unknown }).message;
-    if (typeof m === "string" && m) return m;
-  }
-  if (typeof b.message === "string" && b.message) return b.message;
-  return fallback;
-};
-
-export const describeHttpError = (
-  status: number,
-  body: unknown,
-  fallback: string,
-  retryAfter?: string | null,
-): string => {
-  if (status === 413) {
-    return extractErrorMessage(body, "File is too large for this server's upload limit.");
-  }
-  if (status === 429) {
-    const secs = retryAfter ? parseInt(retryAfter, 10) : NaN;
-    return Number.isFinite(secs) && secs > 0
-      ? `Too many requests. Try again in ${secs}s.`
-      : "Too many requests. Wait a moment and try again.";
-  }
-  return extractErrorMessage(body, fallback);
-};
-
-/** Reads a failed Response and returns a friendly message (handles 413/429). */
-export const readErrorMessage = async (response: Response, fallback: string): Promise<string> => {
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    /* non-JSON body */
-  }
-  return describeHttpError(response.status, body, fallback, response.headers.get("Retry-After"));
-};
-
-/* ------------------------------------------------------------------ */
 /* Formatting                                                          */
 /* ------------------------------------------------------------------ */
 

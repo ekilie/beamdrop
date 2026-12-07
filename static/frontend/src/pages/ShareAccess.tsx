@@ -17,7 +17,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { toast } from "@/hooks/use-toast";
 import { ActionIcon, StatusIcon } from "@/components/icons/actions";
 import { ArrowRight } from "@/components/animate-ui/icons/arrow-right";
 import { FileText } from "@/components/animate-ui/icons/file-text";
@@ -32,6 +31,9 @@ import {
   pluralSeconds,
 } from "@/components/brand/PasswordField";
 import { parseRetryAfter } from "@/context/auth";
+import { describeMediaError } from "@/components/EnhancedAudioPlayer";
+import { ApiError, errorFromResponse, toApiError } from "@/lib/api/errors";
+import { describeError, notify } from "@/lib/notify";
 import { cn, getFileIcon } from "@/lib/utils";
 
 interface ShareEntry {
@@ -82,12 +84,48 @@ function shareHeaders(password?: string): Record<string, string> {
   return password ? { "X-Share-Password": password } : {};
 }
 
-/** Thrown for HTTP 429 so the UI can run a cooldown. */
-class RateLimitedError extends Error {
-  constructor(public seconds: number) {
-    super(`Too many attempts. Try again in ${pluralSeconds(seconds)}.`);
+/*
+ * Share endpoints are public and use plain fetch + errorFromResponse rather
+ * than api(): a 401 here means "password required / wrong password", not an
+ * expired session, so it must never trigger the app's session-expired flow.
+ */
+
+/** Seconds to wait after a 429, never less than one. */
+function cooldownSeconds(e: ApiError): number {
+  return e.retryAfter && e.retryAfter > 0 ? e.retryAfter : parseRetryAfter(null);
+}
+
+/** Reason (and next step) for a failed share request, for a public visitor. */
+function shareErrorMessage(err: unknown): string {
+  const e = toApiError(err);
+  const server = e.serverMessage?.trim().replace(/\.?$/, ".");
+  switch (e.kind) {
+    case "session":
+      return "That password didn't match. Try again.";
+    case "rate_limit":
+      return `Too many attempts. Try again in ${pluralSeconds(cooldownSeconds(e))}.`;
+    case "not_found":
+      return server ?? "This link doesn't exist.";
+    case "validation":
+      return server ?? "This link looks incomplete. Check that it was copied in full.";
+    case "permission":
+    case "csrf":
+      return server ?? "This link doesn't allow access right now.";
+    case "server":
+      return "The server hit an unexpected error. Try again in a moment.";
+    case "unknown":
+      // Usually an unreadable response; never show the raw parser message.
+      return "The server sent a response this page couldn't read. Try again in a moment.";
+    default:
+      return describeError(e);
   }
 }
+
+/** Failures that may clear up on their own, so "Try again" makes sense. */
+const isTransientShareError = (err: unknown) => {
+  const e = toApiError(err);
+  return e.isTransient || e.kind === "offline" || e.kind === "unknown";
+};
 
 /** Filename from a Content-Disposition header (filename* or filename). */
 function filenameFromDisposition(header: string | null): string | null {
@@ -105,31 +143,21 @@ function filenameFromDisposition(header: string | null): string | null {
   return null;
 }
 
-async function readError(res: Response, fallback: string): Promise<string> {
-  try {
-    const data = await res.json();
-    if (data && typeof data.error === "string" && data.error) return data.error;
-    if (data && typeof data.message === "string" && data.message) return data.message;
-  } catch {
-    /* non-JSON body */
-  }
-  return fallback;
-}
-
 const baseName = (p?: string) =>
   p ? (p.split("/").filter(Boolean).pop() ?? p) : "Shared item";
 
 /** Fetch a share URL as a blob and hand it to the browser as a download. */
 async function saveFromShare(url: string, password: string | undefined, fallbackName: string) {
-  const res = await fetch(url, { headers: shareHeaders(password), cache: "no-store" });
-  if (res.status === 429) {
-    throw new RateLimitedError(parseRetryAfter(res.headers.get("Retry-After")));
-  }
-  if (!res.ok) {
-    throw new Error(await readError(res, "The file couldn't be downloaded. Try again."));
+  let res: Response;
+  let blob: Blob;
+  try {
+    res = await fetch(url, { headers: shareHeaders(password), cache: "no-store" });
+    if (!res.ok) throw await errorFromResponse(res);
+    blob = await res.blob();
+  } catch (err) {
+    throw toApiError(err);
   }
   const name = filenameFromDisposition(res.headers.get("content-disposition")) || fallbackName;
-  const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = objectUrl;
@@ -152,6 +180,8 @@ export default function ShareAccess() {
   const [requiresPassword, setRequiresPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Whether the last failure may clear up on retry (network, server error).
+  const [errorTransient, setErrorTransient] = useState(false);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const remaining = useCooldown(lockedUntil);
@@ -163,6 +193,7 @@ export default function ShareAccess() {
 
       setIsLoading(true);
       setError(null);
+      setErrorTransient(false);
       setLockedUntil(null);
 
       try {
@@ -172,23 +203,18 @@ export default function ShareAccess() {
           cache: "no-store",
         });
 
-        if (response.status === 429) {
-          throw new RateLimitedError(parseRetryAfter(response.headers.get("Retry-After")));
-        }
-
         if (response.status === 401) {
+          // A non-JSON 401 (e.g. from a proxy) is treated as a wrong password.
           const data = await response.json().catch(() => ({}));
           if (data.requiresPassword) {
             setRequiresPassword(true);
             setFileInfo(data);
             return;
           }
-          throw new Error("That password didn't match. Try again.");
+          throw new ApiError({ kind: "session", status: 401 });
         }
 
-        if (!response.ok) {
-          throw new Error(await readError(response, "This link couldn't be opened."));
-        }
+        if (!response.ok) throw await errorFromResponse(response);
 
         // Always JSON: metadata for files, a listing for folders.
         const data: ShareFileInfo = await response.json();
@@ -196,10 +222,12 @@ export default function ShareAccess() {
         setRequiresPassword(false);
         setUnlockedWith(pwd);
       } catch (err: unknown) {
-        if (err instanceof RateLimitedError) {
-          setLockedUntil(Date.now() + err.seconds * 1000);
+        const e = toApiError(err);
+        if (e.kind === "rate_limit") {
+          setLockedUntil(Date.now() + cooldownSeconds(e) * 1000);
         }
-        setError(err instanceof Error ? err.message : "This link couldn't be opened.");
+        setError(shareErrorMessage(e));
+        setErrorTransient(isTransientShareError(e));
       } finally {
         setIsLoading(false);
       }
@@ -236,12 +264,14 @@ export default function ShareAccess() {
     setDownloading(key);
     try {
       const name = await saveFromShare(getDownloadUrl(token, entry?.path), unlockedWith, fallback);
-      toast({ title: "Download started", description: name });
+      notify.success(`Downloaded ${name}`);
     } catch (err) {
-      toast({
-        title: "Download failed",
-        description: err instanceof Error ? err.message : "The file couldn't be downloaded. Try again.",
-        variant: "destructive",
+      const e = toApiError(err);
+      // notify.error hides "session" errors (meant for the signed-in app);
+      // here a 401 means the share's password changed, so show it anyway.
+      notify.error(`Couldn't download ${fallback}`, e.kind === "session" ? undefined : e, {
+        description: shareErrorMessage(e),
+        retry: isTransientShareError(e) ? () => void download(entry) : undefined,
       });
     } finally {
       setDownloading(null);
@@ -300,12 +330,12 @@ export default function ShareAccess() {
             error
           )}
         </p>
-        {!rateLimited && (
+        {!rateLimited && !errorTransient && (
           <p className="mt-1 text-sm text-muted-foreground">
             It may have expired or been revoked by its owner.
           </p>
         )}
-        {rateLimited ? (
+        {rateLimited || errorTransient ? (
           <Button
             onClick={() => fetchShareInfo()}
             variant="outline"
@@ -416,7 +446,7 @@ export default function ShareAccess() {
           )}
         </div>
         {count === 0 ? (
-          <div className="dot-grid border-t border-border px-5 py-10 text-center text-sm text-muted-foreground sm:px-6">
+          <div className="border-t border-border px-5 py-10 text-center text-sm text-muted-foreground sm:px-6">
             This folder is empty.
           </div>
         ) : (
@@ -583,16 +613,17 @@ function SharePreview({
   const previewType = getPreviewType(fileInfo.contentType || "");
   const needsBlob = previewType !== "unsupported" && (Boolean(password) || previewType === "pdf");
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Why the preview failed, shown above the download fallback.
+  const [failed, setFailed] = useState<string | null>(null);
 
   useEffect(() => {
     if (!needsBlob) return;
     let cancelled = false;
     let created: string | null = null;
-    setFailed(false);
+    setFailed(null);
     fetch(getInlineUrl(token), { headers: shareHeaders(password), cache: "no-store" })
-      .then((res) => {
-        if (!res.ok) throw new Error(String(res.status));
+      .then(async (res) => {
+        if (!res.ok) throw await errorFromResponse(res);
         return res.blob();
       })
       .then((blob) => {
@@ -600,8 +631,8 @@ function SharePreview({
         created = URL.createObjectURL(blob);
         setBlobUrl(created);
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
+      .catch((err: unknown) => {
+        if (!cancelled) setFailed(shareErrorMessage(err));
       });
     return () => {
       cancelled = true;
@@ -614,7 +645,7 @@ function SharePreview({
 
   if (previewType === "unsupported" || failed) {
     return (
-      <div className="dot-grid flex flex-col items-center gap-3 border-t border-border px-5 py-14 text-center">
+      <div className="flex flex-col items-center gap-3 border-t border-border px-5 py-14 text-center">
         <span className="grid size-10 place-items-center rounded-md bg-sunken text-muted-foreground">
           <FileText size={18} />
         </span>
@@ -622,13 +653,22 @@ function SharePreview({
           {failed ? "Preview couldn't be loaded" : "No preview for this file type"}
         </p>
         <p className="max-w-sm text-sm text-muted-foreground">
-          {fileInfo.contentType ? (
+          {failed ? (
             <>
-              <span className="font-mono text-xs">{fileInfo.contentType}</span> files can't be shown
-              here.{" "}
+              {failed}
+              {/download/i.test(failed) ? null : " Download it to open it on your device."}
             </>
-          ) : null}
-          Download it to open it on your device.
+          ) : (
+            <>
+              {fileInfo.contentType ? (
+                <>
+                  <span className="font-mono text-xs">{fileInfo.contentType}</span> files can't be shown
+                  here.{" "}
+                </>
+              ) : null}
+              Download it to open it on your device.
+            </>
+          )}
         </p>
       </div>
     );
@@ -651,7 +691,9 @@ function SharePreview({
             src={src}
             alt={name}
             className="max-h-[70vh] max-w-full rounded-md object-contain"
-            onError={() => setFailed(true)}
+            onError={() =>
+              setFailed("The image couldn't be displayed. It may be damaged or in a format your browser can't show.")
+            }
           />
         </div>
       )}
@@ -661,7 +703,7 @@ function SharePreview({
           controls
           preload="metadata"
           className="mx-auto max-h-[70vh] w-full bg-black"
-          onError={() => setFailed(true)}
+          onError={(e) => setFailed(describeMediaError(e.currentTarget.error, "video"))}
         >
           Your browser can't play this video.
         </video>
@@ -673,7 +715,7 @@ function SharePreview({
             controls
             preload="metadata"
             className="w-full max-w-md"
-            onError={() => setFailed(true)}
+            onError={(e) => setFailed(describeMediaError(e.currentTarget.error, "audio"))}
           >
             Your browser can't play this audio.
           </audio>

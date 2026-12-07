@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimateIcon } from "@animate-ui/react/icons";
-import { Check, CircleAlert } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { CircleAlert } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Page, PageHeader } from "@/components/layout/Page";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,6 +27,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
 import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
 import { cn } from "@/lib/utils";
+import { api } from "@/lib/api/client";
+import { describeError } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 
 /*
  * Log entries are untrusted (messages can contain user-supplied paths,
@@ -189,12 +199,6 @@ function LogDetail({ entry, onClose }: { entry: LogEntry | null; onClose: () => 
 /* ------------------------------------------------------------------ */
 
 export function LogsPage() {
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [total, setTotal] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [logPath, setLogPath] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [level, setLevel] = useState<Level>("all");
@@ -202,7 +206,6 @@ export function LogsPage() {
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<LogEntry | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const reqId = useRef(0);
 
   // Debounce the search box into the query.
   useEffect(() => {
@@ -210,45 +213,30 @@ export function LogsPage() {
     return () => window.clearTimeout(id);
   }, [search]);
 
-  const fetchLogs = useCallback(
-    async (quiet = false) => {
-      const id = ++reqId.current;
-      if (!quiet) setLoading(true);
-      try {
-        const params = new URLSearchParams({ limit: String(limit) });
-        if (level !== "all") params.set("level", level);
-        if (query) params.set("search", query);
-        const res = await fetch(`/api/logs?${params}`);
-        if (!res.ok) throw new Error(`The server answered ${res.status}`);
-        const data: LogsResponse = await res.json();
-        if (id !== reqId.current) return;
-        setLogs(Array.isArray(data.logs) ? data.logs : []);
-        setTotal(data.total ?? 0);
-        setHasMore(Boolean(data.hasMore));
-        setLogPath(data.logPath ?? "");
-        setError(null);
-      } catch (err) {
-        if (id !== reqId.current) return;
-        setError(err instanceof Error ? err.message : "Couldn't load logs");
-      } finally {
-        if (id === reqId.current) setLoading(false);
-      }
+  // Live tail refetches on an interval while the tab is visible (React Query
+  // pauses intervals in background tabs). Previous results stay on screen
+  // while a new filter loads.
+  const logsQuery = useQuery({
+    queryKey: [...queryKeys.logs.all, { limit, level, query }] as const,
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (level !== "all") params.set("level", level);
+      if (query) params.set("search", query);
+      return api<LogsResponse>(`/api/logs?${params}`, { signal });
     },
-    [limit, level, query],
-  );
-
-  useEffect(() => {
-    fetchLogs();
-  }, [fetchLogs]);
-
-  // Live tail: quiet refetch while the tab is visible.
-  useEffect(() => {
-    if (!live) return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") fetchLogs(true);
-    }, LIVE_INTERVAL);
-    return () => window.clearInterval(id);
-  }, [live, fetchLogs]);
+    placeholderData: keepPreviousData,
+    refetchInterval: live ? LIVE_INTERVAL : false,
+  });
+  const data = logsQuery.data;
+  const logs = useMemo(() => (Array.isArray(data?.logs) ? data.logs : []), [data]);
+  const total = data?.total ?? 0;
+  const hasMore = Boolean(data?.hasMore);
+  const logPath = data?.logPath ?? "";
+  // First load or a filter change; quiet live-tail refreshes don't count.
+  const loading = logsQuery.isPending || logsQuery.isPlaceholderData;
+  // Shown inline (including failed live-tail refreshes), never as a toast.
+  const error = logsQuery.isError ? describeError(logsQuery.error) : null;
+  const refetchLogs = () => void logsQuery.refetch();
 
   // "/" focuses the filter box.
   useEffect(() => {
@@ -295,23 +283,27 @@ export function LogsPage() {
   }, [logs]);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
-      <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">Logs</h1>
-          <p className="mt-1 truncate text-sm text-muted-foreground">
-            <span className="font-mono tabular-nums text-foreground">{total.toLocaleString()}</span> entries
+    <Page className="gap-4">
+      <PageHeader
+        title="Logs"
+        description={
+          <>
+            <span className="tabular-nums text-foreground">{total.toLocaleString()}</span>{" "}
+            {total === 1 ? "entry" : "entries"}
             {logPath && (
               <>
-                {" "}
-                in <span className="font-mono text-xs">{logPath}</span>
+                {" "}in{" "}
+                <span className="font-mono text-xs" title={logPath}>
+                  {logPath.split("/").pop()}
+                </span>
               </>
             )}
-          </p>
-        </div>
+          </>
+        }
+      />
 
-        <div className="flex items-center gap-2">
-          <div className="relative min-w-0 flex-1 md:w-64 md:flex-none">
+      <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 basis-full sm:max-w-sm sm:flex-1 sm:basis-auto">
             <span className="pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2 text-muted-foreground">
               <ActionIcon.search size={16} />
             </span>
@@ -329,100 +321,59 @@ export function LogsPage() {
             </kbd>
           </div>
 
-          <Popover>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <PopoverTrigger asChild>
-                  <AnimateIcon animateOnHover asChild>
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      aria-label={filtersActive ? "Filters (1 active)" : "Filters"}
-                      className="relative"
-                    >
-                      <ActionIcon.filter size={16} />
-                      {filtersActive && (
-                        <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary" aria-hidden="true" />
-                      )}
+          <Select value={level} onValueChange={(v) => setLevel(v as Level)}>
+            <SelectTrigger aria-label="Level" className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {LEVELS.map((l) => (
+                <SelectItem key={l.id} value={l.id}>
+                  {l.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <div className="flex h-9 items-center gap-2 px-1">
+            <Switch id="logs-live" checked={live} onCheckedChange={setLive} />
+            <Label htmlFor="logs-live" className="text-sm font-normal">
+              Live tail
+            </Label>
+          </div>
+          <div className="ml-auto">
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" aria-label="More actions">
+                      <ActionIcon.more size={16} />
                     </Button>
-                  </AnimateIcon>
-                </PopoverTrigger>
-              </TooltipTrigger>
-              <TooltipContent>Filters</TooltipContent>
-            </Tooltip>
-            <PopoverContent align="end" className="w-60 p-2">
-              <p className="eyebrow px-2 pb-1.5 pt-1">Level</p>
-              <div role="radiogroup" aria-label="Level" className="flex flex-col">
-                {LEVELS.map((l) => (
-                  <button
-                    key={l.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={level === l.id}
-                    onClick={() => setLevel(l.id)}
-                    className="flex h-8 items-center justify-between rounded-md px-2 text-sm transition-colors duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <span className="flex items-center gap-2">
-                      {l.id === "all" ? (
-                        <span className="w-14" />
-                      ) : (
-                        <LevelBadge level={l.id} />
-                      )}
-                      {l.label}
-                    </span>
-                    {level === l.id && <Check className="size-4 text-primary" strokeWidth={1.75} />}
-                  </button>
-                ))}
-              </div>
-              <div className="mt-2 flex items-center justify-between border-t border-border px-2 pb-1 pt-3">
-                <Label htmlFor="logs-live" className="text-sm font-normal">
-                  Live tail
-                </Label>
-                <Switch id="logs-live" checked={live} onCheckedChange={setLive} />
-              </div>
-            </PopoverContent>
-          </Popover>
-
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="More actions">
-                    <ActionIcon.more size={16} />
-                  </Button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent>More actions</TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => fetchLogs()}>
-                <ActionIcon.refresh size={16} />
-                Refresh
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={handleExport} disabled={logs.length === 0}>
-                <ActionIcon.download size={16} />
-                Download as JSON
-              </DropdownMenuItem>
-              {(filtersActive || search) && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={clearFilters}>
-                    <ActionIcon.close size={16} />
-                    Clear filters
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent>More actions</TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={refetchLogs}>
+                  <ActionIcon.refresh size={16} />
+                  Refresh
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={handleExport} disabled={logs.length === 0}>
+                  <ActionIcon.download size={16} />
+                  Download as JSON
+                </DropdownMenuItem>
+                {(filtersActive || search) && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={clearFilters}>
+                      <ActionIcon.close size={16} />
+                      Clear filters
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
-      </header>
 
-      {live && (
-        <p className="-mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
-          <span className="inline-block size-1.5 rounded-full bg-success animate-pulse-dot" aria-hidden="true" />
-          Live tail on. Refreshing every {LIVE_INTERVAL / 1000} seconds.
-        </p>
-      )}
 
       <div className="overflow-hidden rounded-lg border border-border bg-card shadow-subtle">
         {error && (
@@ -431,25 +382,30 @@ export function LogsPage() {
               <CircleAlert className="size-4" strokeWidth={1.75} aria-hidden="true" />
               Couldn't load logs. {error}
             </span>
-            <Button variant="ghost" size="sm" onClick={() => fetchLogs()}>
-              Retry
+            <Button variant="ghost" size="sm" onClick={refetchLogs} disabled={logsQuery.isFetching}>
+              Try again
             </Button>
           </div>
         )}
 
-        <div className="scrollbar-thin max-h-[calc(100vh-15rem)] overflow-auto">
+        <div className="scrollbar-thin max-h-[calc(100dvh-15rem)] overflow-auto">
           <table className="w-full table-fixed border-collapse text-sm">
+            {/*
+              All four columns always exist (the day rows span four). On narrow
+              screens the time, level and source columns collapse to zero width
+              instead of disappearing; phones show level and time in the message cell.
+            */}
             <colgroup>
-              <col className="w-28" />
-              <col className="w-20" />
-              <col className="hidden w-40 lg:table-column" />
+              <col className="w-0 sm:w-28" />
+              <col className="w-0 sm:w-20" />
+              <col className="w-0 lg:w-40" />
               <col />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-card">
               <tr className="border-b border-border">
-                <th className="eyebrow h-9 px-3 text-left font-medium">Time</th>
-                <th className="eyebrow h-9 px-3 text-left font-medium">Level</th>
-                <th className="eyebrow hidden h-9 px-3 text-left font-medium lg:table-cell">Source</th>
+                <th className="eyebrow h-9 overflow-hidden p-0 text-left font-medium sm:px-3"><span className="hidden sm:inline">Time</span></th>
+                <th className="eyebrow h-9 overflow-hidden p-0 text-left font-medium sm:px-3"><span className="hidden sm:inline">Level</span></th>
+                <th className="eyebrow h-9 overflow-hidden p-0 text-left font-medium lg:px-3"><span className="hidden lg:inline">Source</span></th>
                 <th className="eyebrow h-9 px-3 text-left font-medium">Message</th>
               </tr>
             </thead>
@@ -457,9 +413,9 @@ export function LogsPage() {
               {loading && logs.length === 0
                 ? Array.from({ length: 8 }).map((_, i) => (
                     <tr key={i} className="h-9 border-b border-border last:border-0">
-                      <td className="px-3"><Skeleton className="h-3.5 w-20" /></td>
-                      <td className="px-3"><Skeleton className="h-4 w-12" /></td>
-                      <td className="hidden px-3 lg:table-cell"><Skeleton className="h-3.5 w-24" /></td>
+                      <td className="overflow-hidden p-0 sm:px-3"><Skeleton className="hidden h-3.5 w-20 sm:block" /></td>
+                      <td className="overflow-hidden p-0 sm:px-3"><Skeleton className="hidden h-4 w-12 sm:block" /></td>
+                      <td className="overflow-hidden p-0 lg:px-3"><Skeleton className="hidden h-3.5 w-24 lg:block" /></td>
                       <td className="px-3"><Skeleton className="h-3.5 w-3/4" /></td>
                     </tr>
                   ))
@@ -483,20 +439,33 @@ export function LogsPage() {
                         }}
                         aria-label={`${row.entry.level} at ${formatTime(row.entry.time)}: ${row.entry.msg}`}
                         className={cn(
-                          "h-9 cursor-pointer border-b border-border transition-colors duration-100 last:border-0 hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
+                          "cursor-pointer border-b sm:h-9 border-border transition-colors duration-100 last:border-0 hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
                           selected === row.entry && "bg-primary-soft/70",
                         )}
                       >
-                        <td className="whitespace-nowrap px-3 font-mono text-xs tabular-nums text-muted-foreground" title={row.entry.time}>
-                          {formatTime(row.entry.time)}
+                        <td className="overflow-hidden whitespace-nowrap p-0 font-mono text-xs tabular-nums text-muted-foreground sm:px-3" title={row.entry.time}>
+                          <span className="hidden sm:inline">{formatTime(row.entry.time)}</span>
                         </td>
-                        <td className="px-3">
-                          <LevelBadge level={row.entry.level} />
+                        <td className="overflow-hidden p-0 sm:px-3">
+                          <span className="hidden sm:inline-flex">
+                            <LevelBadge level={row.entry.level} />
+                          </span>
                         </td>
-                        <td className="hidden truncate px-3 font-mono text-xs text-muted-foreground lg:table-cell" title={row.entry.source?.file}>
-                          {sourceLabel(row.entry) ?? "–"}
+                        <td className="truncate p-0 font-mono text-xs text-muted-foreground lg:px-3" title={row.entry.source?.file}>
+                          <span className="hidden lg:inline">{sourceLabel(row.entry) ?? "–"}</span>
                         </td>
-                        <td className="truncate px-3 font-mono text-xs text-foreground">{row.entry.msg}</td>
+                        <td className="px-3 py-2.5 sm:truncate sm:py-0">
+                          {/* Phones: level and time above the message, which wraps to two lines. */}
+                          <span className="mb-1 flex items-center gap-2 sm:hidden">
+                            <LevelBadge level={row.entry.level} />
+                            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                              {formatTime(row.entry.time)}
+                            </span>
+                          </span>
+                          <span className="line-clamp-2 break-words font-mono text-xs text-foreground sm:inline">
+                            {row.entry.msg}
+                          </span>
+                        </td>
                       </tr>
                     ),
                   )}
@@ -504,7 +473,7 @@ export function LogsPage() {
           </table>
 
           {!loading && !error && logs.length === 0 && (
-            <div className="dot-grid flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
+            <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
               <PlaceIcon.logs size={24} className="text-muted-foreground" />
               <p className="text-sm text-foreground">
                 {query || filtersActive ? "No entries match these filters." : "No log entries yet."}
@@ -533,7 +502,7 @@ export function LogsPage() {
       </div>
 
       <LogDetail entry={selected} onClose={() => setSelected(null)} />
-    </div>
+    </Page>
   );
 }
 

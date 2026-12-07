@@ -36,7 +36,12 @@ import {
 } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ActionIcon } from "@/components/icons/actions";
-import { toast } from "@/hooks/use-toast";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api/client";
+import { isAbort } from "@/lib/api/errors";
+import { copyText } from "@/lib/clipboard";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { cn, getFileIcon } from "@/lib/utils";
 
 import { EnhancedVideoPlayer } from "./EnhancedVideoPlayer";
@@ -130,6 +135,13 @@ function joinPath(currentPath: string, fileName: string) {
   return currentPath === "." ? fileName : `${currentPath}/${fileName}`;
 }
 
+/**
+ * Text content of a previewed file. Lives under `files.all` so saving or
+ * changing files (which invalidates that prefix) refreshes open previews.
+ */
+const fileContentKey = (filePath: string) =>
+  [...queryKeys.files.all, "content", filePath] as const;
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB", "TB"];
@@ -157,6 +169,13 @@ function useFileStat(url: string, enabled: boolean, refreshKey: number) {
     const ctrl = new AbortController();
     fetch(url, { headers: { Range: "bytes=0-0" }, signal: ctrl.signal })
       .then((res) => {
+        if (!res.ok) {
+          // The preview itself reports why the file can't be read; the
+          // details list just shows "Unknown".
+          res.body?.cancel().catch(() => {});
+          setStat({});
+          return;
+        }
         const range = res.headers.get("Content-Range");
         const total = range?.split("/")[1];
         let size: number | undefined;
@@ -166,6 +185,7 @@ function useFileStat(url: string, enabled: boolean, refreshKey: number) {
           if (len) size = Number(len);
         }
         const lm = res.headers.get("Last-Modified");
+        // Only the headers are needed; a failed cancel just lets the 1 byte arrive.
         res.body?.cancel().catch(() => {});
         setStat({
           size: Number.isFinite(size) ? size : undefined,
@@ -173,6 +193,8 @@ function useFileStat(url: string, enabled: boolean, refreshKey: number) {
         });
       })
       .catch(() => {
+        // Size and date are secondary: show "Unknown" rather than an error,
+        // the preview above surfaces any real connection problem.
         if (!ctrl.signal.aborted) setStat({});
       });
     return () => ctrl.abort();
@@ -201,20 +223,17 @@ function useTypedBlobUrl(
     if (!enabled) return;
     const ctrl = new AbortController();
     let objectUrl: string | null = null;
-    fetch(url, { signal: ctrl.signal })
-      .then((res) => {
-        if (!res.ok) throw new Error(String(res.status));
-        return res.arrayBuffer();
-      })
-      .then((buf) => {
-        objectUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
+    // No timeout: large PDFs can take a while; unmounting aborts the request.
+    api<Blob>(url, { signal: ctrl.signal, responseType: "blob", timeout: 0 })
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
         setBlobUrl(objectUrl);
         cbs.current.onReady();
       })
-      .catch(() => {
-        if (!ctrl.signal.aborted) {
-          cbs.current.onFail("The file couldn't be loaded from the server.");
-        }
+      .catch((err: unknown) => {
+        // Aborted: the preview closed or switched files; nothing to report.
+        if (ctrl.signal.aborted || isAbort(err)) return;
+        cbs.current.onFail(describeError(err));
       });
     return () => {
       ctrl.abort();
@@ -312,10 +331,8 @@ export function FilePreview({
       link.click();
       document.body.removeChild(link);
     } catch {
-      toast({
-        title: "Couldn't start download",
+      notify.error(`Couldn't download ${fileName}`, undefined, {
         description: "Try again, or use the download action in the file list.",
-        variant: "destructive",
       });
     }
   };
@@ -326,16 +343,29 @@ export function FilePreview({
 
   const copy = async (text: string, what: string) => {
     try {
-      await navigator.clipboard.writeText(text);
-      toast({ title: `${what} copied` });
+      await copyText(text);
+      notify.info(`${what} copied`, { description: text });
     } catch {
-      toast({
-        title: `Couldn't copy ${what.toLowerCase()}`,
-        description: "Your browser blocked clipboard access.",
-        variant: "destructive",
+      notify.error(`Couldn't copy the ${what.toLowerCase()}`, undefined, {
+        description: "Your browser blocked clipboard access. Select and copy it from Details instead.",
       });
     }
   };
+
+  const retryPreview = () => {
+    setRefreshKey((prev) => prev + 1);
+    setLoading(kind !== "none");
+    setError(null);
+    setFileContent("");
+    setContentLoaded(false);
+  };
+
+  const errorTitle =
+    kind === "audio"
+      ? "Couldn't play this audio file"
+      : kind === "video"
+        ? "Couldn't play this video"
+        : "Couldn't preview this file";
 
   const canExpand = kind !== "none" && kind !== "audio";
   const ExpandIcon = expanded ? Minimize2 : Maximize2;
@@ -384,11 +414,7 @@ export function FilePreview({
             fileName={fileName}
             tall={expanded}
             onLoadedData={markLoaded}
-            onError={() =>
-              fail(
-                "The video couldn't be played. Your browser may not support this codec.",
-              )
-            }
+            onError={fail}
           />
         );
       case "audio":
@@ -397,11 +423,7 @@ export function FilePreview({
             src={previewUrl}
             fileName={fileName}
             onLoadedData={markLoaded}
-            onError={() =>
-              fail(
-                "The audio couldn't be played. Your browser may not support this format.",
-              )
-            }
+            onError={fail}
           />
         );
       case "code":
@@ -422,7 +444,7 @@ export function FilePreview({
         );
       default:
         return (
-          <div className="dot-grid grid place-items-center rounded-lg border border-dashed border-border-strong px-6 py-12 text-center">
+          <div className="grid place-items-center rounded-lg bg-sunken px-6 py-12 text-center">
             <div className="max-w-xs space-y-3 rounded-lg bg-background/85 px-5 py-4">
               <div className="mx-auto grid size-10 place-items-center rounded-md bg-sunken text-muted-foreground">
                 <FileQuestion className="size-5" strokeWidth={1.75} />
@@ -574,15 +596,20 @@ export function FilePreview({
                       <TriangleAlert className="size-5" strokeWidth={1.75} />
                     </div>
                     <h3 className="font-sans text-base font-semibold">
-                      Couldn't preview this file
+                      {errorTitle}
                     </h3>
                     <p className="text-sm text-muted-foreground">{error}</p>
-                    <AnimateIcon animateOnHover asChild>
-                      <Button variant="outline" size="sm" onClick={handleDownload}>
-                        <ActionIcon.download size={16} />
-                        Download instead
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <Button variant="outline" size="sm" onClick={retryPreview}>
+                        Try again
                       </Button>
-                    </AnimateIcon>
+                      <AnimateIcon animateOnHover asChild>
+                        <Button variant="outline" size="sm" onClick={handleDownload}>
+                          <ActionIcon.download size={16} />
+                          Download instead
+                        </Button>
+                      </AnimateIcon>
+                    </div>
                   </div>
                 </div>
               )}
@@ -655,13 +682,7 @@ export function FilePreview({
           initialFileName={fileName}
           initialContent={fileContent}
           mode="edit"
-          onSaveSuccess={() => {
-            setRefreshKey((prev) => prev + 1);
-            setLoading(true);
-            setError(null);
-            setFileContent("");
-            setContentLoaded(false);
-          }}
+          onSaveSuccess={retryPreview}
         />
       )}
 
@@ -928,40 +949,41 @@ function TextFilePreview({
   onError: (error: string) => void;
   onContentLoaded?: (content: string) => void;
 }) {
-  const [content, setContent] = useState<string>("");
   const [wrap, setWrap] = useState(true);
+  const filePath = joinPath(currentPath, fileName);
+
+  const { data, error } = useQuery({
+    queryKey: fileContentKey(filePath),
+    queryFn: ({ signal }) =>
+      // No timeout: large text files can take a while; closing aborts it.
+      api<string>(`/files?path=${encodeURIComponent(filePath)}`, {
+        signal,
+        responseType: "text",
+        timeout: 0,
+      }),
+    // Don't keep big file contents cached after the preview closes.
+    gcTime: 30_000,
+    // Swapping the text under the reader's cursor on tab focus is jarring.
+    refetchOnWindowFocus: false,
+  });
+  const content = data ?? "";
 
   // Callbacks are recreated on every parent render; keep them in a ref so the
-  // fetch only re-runs when the file changes.
+  // effects only re-run when the result changes.
   const cbs = useRef({ onLoad, onError, onContentLoaded });
   cbs.current = { onLoad, onError, onContentLoaded };
 
   useEffect(() => {
-    let cancelled = false;
-    const fetchContent = async () => {
-      try {
-        const response = await fetch(
-          `/files?path=${encodeURIComponent(joinPath(currentPath, fileName))}`,
-        );
-        if (!response.ok) throw new Error("Failed to fetch file content");
-        const text = await response.text();
-        if (cancelled) return;
-        setContent(text);
-        cbs.current.onContentLoaded?.(text);
-        cbs.current.onLoad();
-      } catch {
-        if (!cancelled) {
-          cbs.current.onError(
-            "The file's contents couldn't be loaded from the server.",
-          );
-        }
-      }
-    };
-    fetchContent();
-    return () => {
-      cancelled = true;
-    };
-  }, [fileName, currentPath]);
+    if (data === undefined) return;
+    cbs.current.onContentLoaded?.(data);
+    cbs.current.onLoad();
+  }, [data]);
+
+  useEffect(() => {
+    // Only a first-load failure replaces the preview; with content on screen
+    // a failed background refresh keeps showing what was loaded.
+    if (error && data === undefined) cbs.current.onError(describeError(error));
+  }, [error, data]);
 
   const fileExt = fileName.includes(".")
     ? fileName.split(".").pop()?.toLowerCase() || ""

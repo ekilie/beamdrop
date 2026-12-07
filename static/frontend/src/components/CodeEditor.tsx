@@ -5,7 +5,10 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { ActionIcon } from "@/components/icons/actions";
 import { LoaderCircle } from "@/components/animate-ui/icons/loader-circle";
-import { toast } from "@/hooks/use-toast";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api/client";
+import { notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { getFileIcon } from "@/lib/utils";
 
 import Editor from "react-simple-code-editor";
@@ -180,7 +183,6 @@ export function CodeEditor({
 }: CodeEditorProps) {
   const [fileName, setFileName] = useState(initialFileName);
   const [content, setContent] = useState(initialContent);
-  const [isSaving, setIsSaving] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
 
   useEffect(() => {
@@ -199,55 +201,44 @@ export function CodeEditor({
     setHasChanges(true);
   };
 
-  const handleSave = async () => {
+  const queryClient = useQueryClient();
+  const saveMutation = useMutation({
+    mutationFn: (vars: { fileName: string; content: string }) => {
+      const filePath =
+        currentPath === "." ? vars.fileName : `${currentPath}/${vars.fileName}`;
+      return api("/write", {
+        method: "POST",
+        json: { filePath, content: vars.content },
+      });
+    },
+    onSuccess: (_data, vars) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
+      notify.success(`Saved ${vars.fileName}`);
+      setHasChanges(false);
+      onSave?.(vars.fileName, vars.content);
+    },
+  });
+  const isSaving = saveMutation.isPending;
+
+  const runSave = (vars: { fileName: string; content: string }) => {
+    saveMutation.mutate(vars, {
+      onError: (error) => {
+        notify.error(`Couldn't save ${vars.fileName}`, error, {
+          retry: () => runSave(vars),
+        });
+      },
+    });
+  };
+
+  const handleSave = () => {
     if (isSaving) return;
     if (!fileName.trim()) {
-      toast({
-        title: "File name required",
-        description: "Give the file a name before saving.",
-        variant: "destructive",
+      notify.warning("Name the file before saving", {
+        description: "Enter a file name in the box above the editor.",
       });
       return;
     }
-
-    setIsSaving(true);
-    try {
-      const filePath =
-        currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-
-      const response = await fetch("/write", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          filePath,
-          content,
-        }),
-      });
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error(error.error || "Failed to save file");
-      }
-
-      toast({
-        title: "Saved",
-        description: `${fileName} was written to disk.`,
-      });
-
-      setHasChanges(false);
-      onSave?.(fileName, content);
-    } catch (error) {
-      toast({
-        title: "Couldn't save",
-        description:
-          error instanceof Error ? error.message : "Failed to save file",
-        variant: "destructive",
-      });
-    } finally {
-      setIsSaving(false);
-    }
+    runSave({ fileName, content });
   };
 
   // Ctrl/Cmd+S: always call the latest handler. The old listener was bound
@@ -259,7 +250,7 @@ export function CodeEditor({
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void saveRef.current();
+        saveRef.current();
       }
     };
 

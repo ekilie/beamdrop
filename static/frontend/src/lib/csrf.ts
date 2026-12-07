@@ -1,7 +1,7 @@
 /**
  * Reads the CSRF token from the beamdrop_csrf cookie.
  */
-function getCSRFToken(): string | null {
+export function getCSRFToken(): string | null {
   const match = document.cookie
     .split("; ")
     .find((row) => row.startsWith("beamdrop_csrf="));

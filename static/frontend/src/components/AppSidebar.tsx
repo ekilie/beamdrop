@@ -120,7 +120,17 @@ interface ServerStats {
   goroutines?: number;
 }
 
-type ConnectionState = "connecting" | "online" | "offline";
+/**
+ * connecting:   first connection attempt
+ * online:       socket open, stats are live
+ * reconnecting: socket dropped, retrying (server restarting, brief blip)
+ * unreachable:  several retries failed; the server is likely down
+ * offline:      the browser itself has no network
+ */
+type ConnectionState = "connecting" | "online" | "reconnecting" | "unreachable" | "offline";
+
+/** Failed attempts before "reconnecting" turns into "unreachable" (~7s). */
+const UNREACHABLE_AFTER = 3;
 
 const num = (v: unknown): number =>
   typeof v === "number" && Number.isFinite(v) ? v : 0;
@@ -139,6 +149,7 @@ function parseStats(raw: string): ServerStats | null {
   try {
     data = JSON.parse(raw);
   } catch {
+    // Malformed frame: the caller skips it and waits for the next sample.
     return null;
   }
   if (!data || typeof data !== "object") return null;
@@ -176,21 +187,34 @@ function useServerStats() {
     let attempt = 0;
     let disposed = false;
 
+    // Quiet by design: the status pill is the only signal. No toasts, since a
+    // reconnect loop would otherwise produce one per attempt.
+    const markDisconnected = () => {
+      if (!navigator.onLine) setConnection("offline");
+      else setConnection(attempt >= UNREACHABLE_AFTER ? "unreachable" : "reconnecting");
+    };
+
     const scheduleReconnect = () => {
       if (disposed) return;
+      // No point retrying without a network; the "online" event resumes.
+      if (!navigator.onLine) return;
       const delay =
         Math.min(30_000, 1_000 * 2 ** attempt) + Math.random() * 500;
       attempt += 1;
+      clearTimeout(retryTimer);
       retryTimer = setTimeout(connect, delay);
     };
 
     function connect() {
-      if (disposed) return;
+      if (disposed || socket) return;
       const scheme = window.location.protocol === "https:" ? "wss" : "ws";
       try {
         socket = new WebSocket(`${scheme}://${window.location.host}/ws/stats`);
       } catch {
-        setConnection("offline");
+        // Constructor only throws for a malformed URL or blocked port;
+        // treat it like a failed connection and keep retrying quietly.
+        socket = null;
+        markDisconnected();
         scheduleReconnect();
         return;
       }
@@ -200,6 +224,7 @@ function useServerStats() {
       };
       socket.onmessage = (event) => {
         if (typeof event.data !== "string") return;
+        // Malformed frames are skipped; the next sample replaces them.
         const next = parseStats(event.data);
         if (next) setStats(next);
       };
@@ -208,16 +233,38 @@ function useServerStats() {
       socket.onclose = () => {
         socket = null;
         if (disposed) return;
-        setConnection("offline");
+        markDisconnected();
         scheduleReconnect();
       };
     }
+
+    // Retry straight away when the network or the tab comes back instead of
+    // waiting out a long backoff.
+    const retryNow = () => {
+      if (disposed || socket) return;
+      clearTimeout(retryTimer);
+      attempt = 0;
+      setConnection("reconnecting");
+      connect();
+    };
+    const onOffline = () => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) setConnection("offline");
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") retryNow();
+    };
+    window.addEventListener("online", retryNow);
+    window.addEventListener("offline", onOffline);
+    document.addEventListener("visibilitychange", onVisible);
 
     connect();
 
     return () => {
       disposed = true;
       clearTimeout(retryTimer);
+      window.removeEventListener("online", retryNow);
+      window.removeEventListener("offline", onOffline);
+      document.removeEventListener("visibilitychange", onVisible);
       if (socket) {
         socket.onopen = null;
         socket.onmessage = null;
@@ -271,7 +318,17 @@ function formatBytes(bytes: number): string {
 const STATUS_LABEL: Record<ConnectionState, string> = {
   online: "Online",
   connecting: "Connecting",
+  reconnecting: "Reconnecting",
+  unreachable: "Unreachable",
   offline: "Offline",
+};
+
+const STATUS_HINT: Record<ConnectionState, string> = {
+  online: "Connected to the server",
+  connecting: "Connecting to the server",
+  reconnecting: "Lost the live connection. Reconnecting",
+  unreachable: "Can't reach the server. It may have stopped. Still retrying",
+  offline: "Your device is offline. Reconnects when the network returns",
 };
 
 function StatusPill({
@@ -284,6 +341,7 @@ function StatusPill({
   showTooltip: boolean;
 }) {
   const label = STATUS_LABEL[connection];
+  const online = connection === "online";
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -300,20 +358,26 @@ function StatusPill({
             className={cn(
               "size-2 shrink-0 rounded-full",
               connection === "online" && "bg-success animate-pulse-dot",
-              connection === "connecting" && "bg-warning",
-              connection === "offline" && "bg-destructive",
+              (connection === "connecting" || connection === "reconnecting") &&
+                "bg-warning",
+              (connection === "unreachable" || connection === "offline") &&
+                "bg-destructive",
             )}
           />
           <span className="text-xs text-sidebar-foreground group-data-[collapsible=icon]:sr-only">
             {label}
           </span>
-          <span className="ml-auto font-mono text-2xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-            up {uptime}
-          </span>
+          {/* Uptime is only known while connected; a stale figure would mislead. */}
+          {online && (
+            <span className="ml-auto font-mono text-2xs text-muted-foreground group-data-[collapsible=icon]:hidden">
+              up {uptime}
+            </span>
+          )}
         </div>
       </TooltipTrigger>
-      <TooltipContent side="right" hidden={!showTooltip}>
-        {label} · up {uptime}
+      {/* Expanded sidebar shows the label already; explain non-online states anyway. */}
+      <TooltipContent side="right" hidden={online && !showTooltip}>
+        {online ? `${label} · up ${uptime}` : STATUS_HINT[connection]}
       </TooltipContent>
     </Tooltip>
   );

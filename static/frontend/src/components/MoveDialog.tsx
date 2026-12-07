@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, CornerLeftUp, Folder, Home } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,8 +13,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { toast } from "@/hooks/use-toast";
-import { readErrorMessage } from "@/lib/utils";
+import { api } from "@/lib/api/client";
+import { toApiError } from "@/lib/api/errors";
+import { describeError, describeFailures, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import {
   dirname,
   displayPath,
@@ -31,7 +34,8 @@ interface MoveDialogProps {
   /** One or more entries in `currentPath` to move/copy. */
   fileNames?: string[];
   currentPath: string;
-  onSuccess: () => void;
+  /** Optional extra hook after at least one entry moved; listings refresh themselves. */
+  onSuccess?: () => void;
   mode: "move" | "copy";
 }
 
@@ -40,6 +44,12 @@ interface FolderEntry {
   isDir: boolean;
 }
 
+interface Failure {
+  name: string;
+  error: unknown;
+}
+
+/** "a.txt: reason" for one failure, "a.txt, b.txt and 2 more: reason" for several. */
 /**
  * Move (or copy) entries into another folder. The destination is picked by
  * browsing folders inline; the path field stays editable for power users.
@@ -60,39 +70,35 @@ export function MoveDialog({
   );
   const [target, setTarget] = useState(currentPath);
   const [browsePath, setBrowsePath] = useState(currentPath);
-  const [folders, setFolders] = useState<string[]>([]);
-  const [loadingFolders, setLoadingFolders] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
+  /** The server's reason for refusing the destination, shown under the field until it changes. */
+  const [serverError, setServerError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setTarget(currentPath);
       setBrowsePath(currentPath);
+      setServerError(null);
     }
   }, [open, currentPath]);
 
-  // List sub-folders of the folder being browsed.
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    setLoadingFolders(true);
-    fetch(`/files?path=${encodeURIComponent(browsePath)}`)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((list: FolderEntry[] | null) => {
-        if (cancelled) return;
-        setFolders(
-          (list ?? [])
-            .filter((f) => f.isDir && !f.name.startsWith("."))
-            .map((f) => f.name)
-            .sort((a, b) => a.localeCompare(b)),
-        );
-      })
-      .catch(() => !cancelled && setFolders([]))
-      .finally(() => !cancelled && setLoadingFolders(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [open, browsePath]);
+  // Sub-folders of the folder being browsed. Shares the cache with the main
+  // listing, so browsing to a folder you've already seen is instant.
+  const foldersQuery = useQuery({
+    queryKey: queryKeys.files.list(browsePath),
+    queryFn: async ({ signal }) =>
+      (await api<FolderEntry[] | null>(`/files?path=${encodeURIComponent(browsePath)}`, { signal })) ?? [],
+    enabled: open,
+    // Same key as the page's listing; keep its meta so its background-refresh toast still applies.
+    meta: { errorTitle: "Couldn't refresh this folder" },
+    select: (list) =>
+      list
+        .filter((f) => f.isDir && !f.name.startsWith("."))
+        .map((f) => f.name)
+        .sort((a, b) => a.localeCompare(b)),
+  });
+  const folders = foldersQuery.data ?? [];
+  const loadingFolders = foldersQuery.isPending || (!foldersQuery.data && foldersQuery.isFetching);
+  const foldersError = !foldersQuery.data && foldersQuery.isError && !foldersQuery.isFetching ? foldersQuery.error : null;
 
   const sources = names.map((n) => joinPath(currentPath, n));
   const normalizedTarget = normalizeFilePath(target);
@@ -103,52 +109,81 @@ export function MoveDialog({
   const sameFolder = mode === "move" && normalizedTarget === currentPath;
   const error =
     pathError ??
-    (intoItself ? "A folder can't go inside itself." : sameFolder ? "Pick a different folder." : null);
+    (intoItself ? "A folder can't go inside itself." : sameFolder ? "Pick a different folder." : null) ??
+    serverError;
 
   const browse = (path: string) => {
     setBrowsePath(path);
     setTarget(path);
+    setServerError(null);
   };
 
-  const handleProcess = async (e?: React.FormEvent) => {
+  const queryClient = useQueryClient();
+  const process = useMutation({
+    // One request per entry so a single failure doesn't sink the rest.
+    mutationFn: async ({ sources, targetPath }: { names: string[]; sources: string[]; targetPath: string }) => {
+      const endpoint = mode === "move" ? "/move" : "/copy";
+      const errors: unknown[] = [];
+      for (const sourcePath of sources) {
+        try {
+          await api(endpoint, { method: "POST", json: { sourcePath, targetPath } });
+          errors.push(null);
+        } catch (error) {
+          errors.push(error);
+          // Signed out: every further request would fail the same way.
+          if (toApiError(error).kind === "session") break;
+        }
+      }
+      return errors;
+    },
+    onSuccess: (errors, { names: moved, targetPath }) => {
+      const failures: Failure[] = errors.flatMap((error, i) => (error ? [{ name: moved[i], error }] : []));
+      const ok = errors.length - failures.length;
+      const verb = mode === "move" ? "Moved" : "Copied";
+      const where = displayPath(targetPath);
+
+      if (ok > 0) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
+        onSuccess?.();
+      }
+
+      if (failures.length === 0) {
+        notify.success(moved.length === 1 ? `${verb} ${moved[0]} to ${where}` : `${verb} ${ok} items to ${where}`);
+        onOpenChange(false);
+        return;
+      }
+      if (failures.some((f) => toApiError(f.error).kind === "session")) {
+        // The auth context announces the expired session and signs out.
+        return;
+      }
+      if (ok > 0) {
+        notify.warning(`${verb} ${ok} of ${moved.length} items to ${where}`, {
+          description: `Couldn't ${mode} ${describeFailures(failures)}`,
+        });
+        onOpenChange(false);
+        return;
+      }
+      // Nothing moved: the dialog stays open. A refused destination is shown
+      // under the destination field; anything else gets a toast.
+      const kind = toApiError(failures[0].error).kind;
+      if (kind === "validation" || kind === "conflict") {
+        setServerError(describeError(failures[0].error));
+      } else {
+        notify.error(
+          moved.length === 1 ? `Couldn't ${mode} ${moved[0]}` : `Couldn't ${mode} ${moved.length} items`,
+          failures[0].error,
+          failures.length > 1 ? { description: describeFailures(failures) } : {},
+        );
+      }
+    },
+  });
+  const isProcessing = process.isPending;
+
+  const handleProcess = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (error || isProcessing || names.length === 0) return;
-
-    setIsProcessing(true);
-    const endpoint = mode === "move" ? "/move" : "/copy";
-    let ok = 0;
-    let lastError = "";
-    for (const sourcePath of sources) {
-      try {
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sourcePath, targetPath: normalizedTarget }),
-        });
-        if (response.ok) ok++;
-        else lastError = await readErrorMessage(response, `Failed to ${mode}.`);
-      } catch {
-        lastError = "Check your connection and try again.";
-      }
-    }
-    setIsProcessing(false);
-
-    const verb = mode === "move" ? "Moved" : "Copied";
-    if (ok === sources.length) {
-      toast({
-        title: names.length === 1 ? verb : `${verb} ${ok} items`,
-        description: `${names.length === 1 ? names[0] : `${ok} items`} → ${displayPath(normalizedTarget)}`,
-      });
-      onOpenChange(false);
-    } else {
-      toast({
-        title: ok > 0 ? `${verb} ${ok} of ${sources.length}` : `Couldn't ${mode}`,
-        description: lastError,
-        variant: "destructive",
-      });
-      if (ok > 0) onOpenChange(false);
-    }
-    if (ok > 0) onSuccess();
+    setServerError(null);
+    process.mutate({ names, sources, targetPath: normalizedTarget });
   };
 
   const subject = names.length === 1 ? names[0] : `${names.length} items`;
@@ -210,6 +245,13 @@ export function MoveDialog({
                     <Skeleton className="h-3 w-32" />
                   </li>
                 ))
+              ) : foldersError ? (
+                <li className="flex items-center gap-2 px-2 py-3 text-sm text-destructive" role="alert">
+                  <span className="flex-1">Couldn't load folders. {describeError(foldersError)}</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void foldersQuery.refetch()}>
+                    Try again
+                  </Button>
+                </li>
               ) : folders.length === 0 ? (
                 <li className="px-2 py-3 text-sm text-muted-foreground">No sub-folders here.</li>
               ) : (
@@ -240,7 +282,10 @@ export function MoveDialog({
             <Input
               id="targetPath"
               value={target === "." ? "" : target}
-              onChange={(e) => setTarget(e.target.value)}
+              onChange={(e) => {
+                setTarget(e.target.value);
+                setServerError(null);
+              }}
               placeholder="/ (root)"
               className="font-mono"
               autoFocus

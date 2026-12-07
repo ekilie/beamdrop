@@ -7,7 +7,7 @@ import { AnimateIcon } from '@animate-ui/react/icons';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { Copy as AnimatedCopy } from '@/components/animate-ui/icons/copy';
 import { Check as AnimatedCheck } from '@/components/animate-ui/icons/check';
-import { toast } from '@/hooks/use-toast';
+import { notify } from '@/lib/notify';
 import { copyText as copyToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 
@@ -208,10 +208,8 @@ export function CopyConfirmButton({
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      toast({
-        title: "Couldn't copy",
+      notify.error("Couldn't copy", undefined, {
         description: "The browser blocked clipboard access. Select the text and copy it manually.",
-        variant: "destructive",
       });
     }
   };

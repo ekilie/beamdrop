@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -38,8 +39,11 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { copyText } from "@/lib/clipboard";
+import { Page } from "@/components/layout/Page";
 import { cn } from "@/lib/utils";
 import { ActionIcon, PlaceIcon, StatusIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
@@ -94,12 +98,20 @@ interface Delivery {
 const webhookPath = (id: number, sub = "") =>
   `/api/webhooks/${encodeURIComponent(String(id))}${sub ? `/${sub}` : ""}`;
 
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url; // Stored URLs are validated server-side; fall back to the raw value.
+  }
+};
+
 function parseEventTypes(eventTypes: string): string[] {
   try {
     const parsed = JSON.parse(eventTypes);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return [];
+    return []; // Malformed stored value: show no event chips rather than break the panel.
   }
 }
 
@@ -123,134 +135,122 @@ function DeliveryBadge({ status }: { status: string }) {
 }
 
 export function WebhooksPage() {
-  const [webhooks, setWebhooks] = useState<Webhook[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [toDelete, setToDelete] = useState<Webhook | null>(null);
   const [toRotate, setToRotate] = useState<Webhook | null>(null);
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
-  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
-  const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const testTimer = useRef<number | undefined>(undefined);
+
+  const webhooksQuery = useQuery({
+    queryKey: queryKeys.webhooks.all,
+    queryFn: async ({ signal }) => {
+      const data = await api<{ webhooks?: Webhook[] }>("/api/webhooks", { signal });
+      return data?.webhooks || [];
+    },
+    meta: { errorTitle: "Couldn't refresh webhooks" },
+  });
+  const webhooks = webhooksQuery.data ?? [];
+  const isLoading = webhooksQuery.isPending && !webhooksQuery.isError;
+  // A failed background refresh keeps the last list and toasts instead.
+  const loadError = webhooksQuery.isError && webhooksQuery.data === undefined;
 
   const selected = webhooks.find((w) => w.id === selectedId) ?? null;
 
-  const fetchWebhooks = useCallback(async () => {
-    setIsLoading(true);
-    setLoadError(false);
-    try {
-      const res = await fetch("/api/webhooks");
-      if (!res.ok) throw new Error("list failed");
-      const data = await res.json();
-      setWebhooks(data.webhooks || []);
-    } catch {
-      setLoadError(true);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const deliveriesQuery = useQuery({
+    queryKey: queryKeys.webhooks.deliveries(selectedId ?? 0),
+    queryFn: async ({ signal }) => {
+      const data = await api<{ deliveries?: Delivery[] }>(webhookPath(selectedId!, "deliveries"), { signal });
+      return data?.deliveries || [];
+    },
+    enabled: selectedId != null,
+    meta: { errorTitle: selected ? `Couldn't refresh deliveries for “${selected.name}”` : undefined },
+  });
+  const deliveries = deliveriesQuery.data ?? [];
+  const deliveriesLoading = deliveriesQuery.isPending && !deliveriesQuery.isError;
+  const deliveriesError = deliveriesQuery.isError && deliveriesQuery.data === undefined;
 
-  const fetchDeliveries = useCallback(async (id: number) => {
-    setDeliveriesLoading(true);
-    try {
-      const res = await fetch(webhookPath(id, "deliveries"));
-      if (!res.ok) throw new Error("deliveries failed");
-      const data = await res.json();
-      setDeliveries(data.deliveries || []);
-    } catch {
-      setDeliveries([]);
-      toast({ title: "Couldn't load deliveries", variant: "destructive" });
-    } finally {
-      setDeliveriesLoading(false);
-    }
-  }, []);
+  useEffect(() => () => window.clearTimeout(testTimer.current), []);
 
-  useEffect(() => {
-    void fetchWebhooks();
-    return () => window.clearTimeout(testTimer.current);
-  }, [fetchWebhooks]);
-
-  useEffect(() => {
-    if (selectedId == null) {
-      setDeliveries([]);
-      return;
-    }
-    void fetchDeliveries(selectedId);
-  }, [selectedId, fetchDeliveries]);
+  const invalidateWebhooks = () => queryClient.invalidateQueries({ queryKey: queryKeys.webhooks.all });
 
   const copyUrl = async (wh: Webhook) => {
     try {
       await copyText(wh.targetUrl);
-      toast({ title: "Endpoint URL copied" });
+      notify.success("Endpoint URL copied", { description: wh.name });
     } catch {
-      toast({ title: "Couldn't copy", description: "The browser blocked clipboard access.", variant: "destructive" });
-    }
-  };
-
-  const toggleEnabled = async (wh: Webhook) => {
-    try {
-      const res = await fetch(webhookPath(wh.id), {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: !wh.enabled }),
+      notify.error(`Couldn't copy the endpoint URL of “${wh.name}”`, undefined, {
+        description: "The browser blocked clipboard access. Open the details and copy it from there.",
       });
-      if (!res.ok) throw new Error("update failed");
-      setWebhooks((prev) => prev.map((w) => (w.id === wh.id ? { ...w, enabled: !wh.enabled } : w)));
-      toast({ title: wh.enabled ? "Webhook disabled" : "Webhook enabled", description: wh.name });
-    } catch {
-      toast({ title: "Couldn't update webhook", variant: "destructive" });
     }
   };
 
-  const sendTest = async (wh: Webhook) => {
-    try {
-      const res = await fetch(webhookPath(wh.id, "test"), { method: "POST" });
-      if (!res.ok) throw new Error("test failed");
-      toast({ title: "Test event queued", description: wh.name });
-      if (selectedId === wh.id) {
-        window.clearTimeout(testTimer.current);
-        testTimer.current = window.setTimeout(() => void fetchDeliveries(wh.id), 2000);
-      }
-    } catch {
-      toast({ title: "Couldn't send test event", variant: "destructive" });
-    }
-  };
-
-  const rotateSecret = async () => {
-    const wh = toRotate;
-    if (!wh) return;
-    try {
-      const res = await fetch(webhookPath(wh.id), {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rotate_secret: true }),
+  const toggleMutation = useMutation({
+    mutationFn: (wh: Webhook) => api(webhookPath(wh.id), { method: "PATCH", json: { enabled: !wh.enabled } }),
+    onSuccess: (_data, wh) => {
+      queryClient.setQueryData<Webhook[]>(queryKeys.webhooks.all, (prev) =>
+        prev?.map((w) => (w.id === wh.id ? { ...w, enabled: !wh.enabled } : w)),
+      );
+      notify.success(wh.enabled ? `Webhook “${wh.name}” disabled` : `Webhook “${wh.name}” enabled`);
+    },
+    onError: (err, wh) => {
+      notify.error(wh.enabled ? `Couldn't disable webhook “${wh.name}”` : `Couldn't enable webhook “${wh.name}”`, err, {
+        retry: () => toggleMutation.mutate(wh),
       });
-      if (!res.ok) throw new Error("rotate failed");
-      const data = await res.json();
-      if (data.secret) setRotatedSecret(data.secret);
-    } catch {
-      toast({ title: "Couldn't rotate secret", variant: "destructive" });
-    } finally {
-      setToRotate(null);
-    }
+    },
+    onSettled: () => invalidateWebhooks(),
+  });
+  const toggleEnabled = (wh: Webhook) => {
+    if (!toggleMutation.isPending) toggleMutation.mutate(wh);
   };
 
-  const remove = async () => {
-    const wh = toDelete;
-    if (!wh) return;
-    try {
-      const res = await fetch(webhookPath(wh.id), { method: "DELETE" });
-      if (!res.ok) throw new Error("delete failed");
-      toast({ title: "Webhook deleted", description: wh.name });
-      setWebhooks((prev) => prev.filter((w) => w.id !== wh.id));
-      if (selectedId === wh.id) setSelectedId(null);
-    } catch {
-      toast({ title: "Couldn't delete webhook", variant: "destructive" });
-    } finally {
-      setToDelete(null);
-    }
+  const testMutation = useMutation({
+    mutationFn: (wh: Webhook) => api(webhookPath(wh.id, "test"), { method: "POST" }),
+    onSuccess: (_data, wh) => {
+      notify.success(`Test event sent to ${hostOf(wh.targetUrl)}`, { description: wh.name });
+      // Delivery is asynchronous: look again once it has had a moment to run.
+      window.clearTimeout(testTimer.current);
+      testTimer.current = window.setTimeout(() => void invalidateWebhooks(), 2000);
+    },
+    onError: (err, wh) => {
+      notify.error(`Couldn't send a test event to “${wh.name}”`, err, { retry: () => testMutation.mutate(wh) });
+    },
+  });
+  const sendTest = (wh: Webhook) => testMutation.mutate(wh);
+
+  const rotateMutation = useMutation({
+    mutationFn: (wh: Webhook) =>
+      api<{ secret?: string }>(webhookPath(wh.id), { method: "PATCH", json: { rotate_secret: true } }),
+    onSuccess: (data) => {
+      if (data?.secret) setRotatedSecret(data.secret);
+    },
+    onError: (err, wh) => {
+      notify.error(`Couldn't rotate the signing secret of “${wh.name}”`, err, {
+        retry: () => rotateMutation.mutate(wh),
+      });
+    },
+  });
+  const rotateSecret = () => {
+    if (toRotate) rotateMutation.mutate(toRotate);
+    setToRotate(null);
+  };
+
+  const deleteMutation = useMutation({
+    mutationFn: (wh: Webhook) => api(webhookPath(wh.id), { method: "DELETE" }),
+    onSuccess: (_data, wh) => {
+      notify.success(`Webhook “${wh.name}” deleted`);
+      queryClient.setQueryData<Webhook[]>(queryKeys.webhooks.all, (prev) => prev?.filter((w) => w.id !== wh.id));
+      setSelectedId((id) => (id === wh.id ? null : id));
+    },
+    onError: (err, wh) => {
+      notify.error(`Couldn't delete webhook “${wh.name}”`, err, { retry: () => deleteMutation.mutate(wh) });
+    },
+    onSettled: () => invalidateWebhooks(),
+  });
+  const remove = () => {
+    if (toDelete) deleteMutation.mutate(toDelete);
+    setToDelete(null);
   };
 
   const addButton = (
@@ -274,11 +274,11 @@ export function WebhooksPage() {
         <ActionIcon.copy size={16} />
         Copy endpoint URL
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => void sendTest(wh)}>
+      <DropdownMenuItem onSelect={() => sendTest(wh)}>
         <ActionIcon.sendTest size={16} />
         Send test event
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => void toggleEnabled(wh)}>
+      <DropdownMenuItem onSelect={() => toggleEnabled(wh)}>
         <ActionIcon.toggleEnabled size={16} />
         {wh.enabled ? "Disable" : "Enable"}
       </DropdownMenuItem>
@@ -295,9 +295,8 @@ export function WebhooksPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 animate-fade-in">
+    <Page>
       <PageHeader
-        icon={PlaceIcon.webhooks}
         title="Webhooks"
         description="Get an HTTP callback, signed with a shared secret, whenever files, buckets or shares change."
         meta={
@@ -307,14 +306,21 @@ export function WebhooksPage() {
         }
         primary={!isLoading && !loadError && webhooks.length === 0 ? undefined : addButton}
         overflow={
-          <DropdownMenuItem onSelect={() => void fetchWebhooks()}>
+          <DropdownMenuItem onSelect={() => void webhooksQuery.refetch()}>
             <ActionIcon.refresh size={16} />
             Refresh
           </DropdownMenuItem>
         }
       />
 
-      {loadError && <InlineError message="Couldn't load webhooks." onRetry={() => void fetchWebhooks()} />}
+      {loadError && (
+        <InlineError
+          message="Couldn't load webhooks."
+          description={describeError(webhooksQuery.error)}
+          onRetry={() => void webhooksQuery.refetch()}
+          retrying={webhooksQuery.isFetching}
+        />
+      )}
 
       {!isLoading && !loadError && webhooks.length === 0 ? (
         <EmptyPanel
@@ -437,7 +443,7 @@ export function WebhooksPage() {
                 <SheetDescription>Webhook endpoint</SheetDescription>
                 <div className="flex items-center gap-2 pt-2">
                   <AnimateIcon animateOnHover asChild>
-                    <Button variant="outline" size="sm" onClick={() => void sendTest(selected)}>
+                    <Button variant="outline" size="sm" onClick={() => sendTest(selected)}>
                       <ActionIcon.sendTest size={14} />
                       Send test event
                     </Button>
@@ -476,7 +482,8 @@ export function WebhooksPage() {
                     <DetailRow label="Enabled">
                       <Switch
                         checked={selected.enabled}
-                        onCheckedChange={() => void toggleEnabled(selected)}
+                        onCheckedChange={() => toggleEnabled(selected)}
+                        disabled={toggleMutation.isPending && toggleMutation.variables?.id === selected.id}
                         aria-label={selected.enabled ? "Disable webhook" : "Enable webhook"}
                       />
                     </DetailRow>
@@ -522,7 +529,7 @@ export function WebhooksPage() {
                       <IconAction
                         label="Refresh deliveries"
                         icon={ActionIcon.refresh}
-                        onClick={() => void fetchDeliveries(selected.id)}
+                        onClick={() => void deliveriesQuery.refetch()}
                       />
                     }
                   >
@@ -534,6 +541,13 @@ export function WebhooksPage() {
                         <Skeleton key={i} className="h-8 w-full" />
                       ))}
                     </div>
+                  ) : deliveriesError ? (
+                    <InlineError
+                      message="Couldn't load deliveries."
+                      description={describeError(deliveriesQuery.error)}
+                      onRetry={() => void deliveriesQuery.refetch()}
+                      retrying={deliveriesQuery.isFetching}
+                    />
                   ) : deliveries.length === 0 ? (
                     <p className="rounded-md border border-dashed border-border-strong px-3 py-6 text-center text-sm text-muted-foreground">
                       No deliveries yet. Send a test event to check the endpoint.
@@ -594,7 +608,7 @@ export function WebhooksPage() {
         </SheetContent>
       </Sheet>
 
-      <CreateWebhookDialog open={createOpen} onOpenChange={setCreateOpen} onSuccess={() => void fetchWebhooks()} />
+      <CreateWebhookDialog open={createOpen} onOpenChange={setCreateOpen} />
 
       {/* Delete confirmation */}
       <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
@@ -608,7 +622,7 @@ export function WebhooksPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => void remove()}>
+            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={remove}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -627,7 +641,7 @@ export function WebhooksPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void rotateSecret()}>Rotate secret</AlertDialogAction>
+            <AlertDialogAction onClick={rotateSecret}>Rotate secret</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -659,6 +673,6 @@ export function WebhooksPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </Page>
   );
 }

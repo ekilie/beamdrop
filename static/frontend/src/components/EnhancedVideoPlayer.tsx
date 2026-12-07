@@ -8,6 +8,7 @@ import {
   PlayButton,
   SkipButton,
   SpeedMenu,
+  describeMediaError,
   formatTimecode,
   useMediaControls,
 } from "./EnhancedAudioPlayer";
@@ -15,7 +16,8 @@ import {
 interface EnhancedVideoPlayerProps {
   src: string;
   onLoadedData: () => void;
-  onError: () => void;
+  /** Called with a reason and next step when the file can't be played. */
+  onError: (message: string) => void;
   /** Optional: used for the accessible name of the player. */
   fileName?: string;
   /** Optional: let the video grow taller (e.g. in an expanded preview panel). */
@@ -36,6 +38,8 @@ export function EnhancedVideoPlayer({
   const toggleFullscreen = () => {
     const container = containerRef.current;
     if (!container) return;
+    // Fullscreen can be refused (iframe without allowfullscreen, no user
+    // gesture); the button simply has no effect, which is self-explanatory.
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     } else {
@@ -84,7 +88,7 @@ export function EnhancedVideoPlayer({
             isFullscreen ? "h-full max-h-none" : tall ? "max-h-[72vh]" : "max-h-[50vh]",
           )}
           onLoadedMetadata={onLoadedData}
-          onError={onError}
+          onError={(e) => onError(describeMediaError(e.currentTarget.error, "video"))}
           onClick={c.togglePlay}
           onDoubleClick={toggleFullscreen}
           {...c.mediaProps}

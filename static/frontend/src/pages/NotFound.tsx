@@ -8,7 +8,7 @@ const NotFound = () => {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   return (
-    <div className="dot-grid relative flex min-h-svh items-center justify-center bg-background px-4 py-12">
+    <div className="relative flex min-h-svh items-center justify-center bg-background px-4 py-12">
       {/* Fade the dot grid out towards the edges */}
       <div
         aria-hidden="true"

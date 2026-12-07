@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,10 +12,23 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { toast } from "@/hooks/use-toast";
+import { api } from "@/lib/api/client";
+import { toApiError } from "@/lib/api/errors";
+import { describeError, notify } from "@/lib/notify";
+import { queryKeys } from "@/lib/queryKeys";
 import { ActionIcon } from "@/components/icons/actions";
 import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
-import { WarningCallout } from "@/components/management/ManagementKit";
+import { FieldError, WarningCallout } from "@/components/management/ManagementKit";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const EVENT_GROUPS: { group: string; prefix: string; events: { value: string; label: string }[] }[] = [
@@ -56,41 +70,34 @@ const EVENT_GROUPS: { group: string; prefix: string; events: { value: string; la
 interface CreateWebhookDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSuccess: () => void;
+  /** Called after the webhook is added. The webhooks list refreshes on its own. */
+  onSuccess?: () => void;
 }
 
-function EventChip({
-  pressed,
-  disabled,
-  onClick,
-  children,
-  title,
-}: {
-  pressed: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-  title?: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      className={cn(
-        "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card",
-        "disabled:cursor-not-allowed disabled:opacity-50",
-        pressed
-          ? "border-primary/40 bg-primary-soft text-primary"
-          : "border-border-strong bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
-      )}
-    >
-      {children}
-    </button>
-  );
+interface CreateWebhookRequest {
+  name: string;
+  url: string;
+  event_types: string[];
+  bucket_scope?: string;
+}
+
+const hostOf = (value: string) => {
+  try {
+    return new URL(value).host || value;
+  } catch {
+    return value; // Not a URL; the raw value still names the webhook.
+  }
+};
+
+/** "All objects · Share links: created" for the events trigger. */
+function summarizeEvents(selected: string[]): string {
+  if (selected.length === 0) return "Choose events";
+  const parts = EVENT_GROUPS.flatMap(({ group, prefix, events }) => {
+    if (selected.includes(`${prefix}.*`)) return [`All ${group.toLowerCase()}`];
+    const picked = events.filter((e) => selected.includes(e.value)).map((e) => e.label.toLowerCase());
+    return picked.length ? [`${group}: ${picked.join(", ")}`] : [];
+  });
+  return parts.join(" · ");
 }
 
 function isValidUrl(value: string) {
@@ -108,8 +115,37 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
   const [url, setUrl] = useState("");
   const [bucketScope, setBucketScope] = useState("");
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+
+  const createMutation = useMutation({
+    mutationFn: (body: CreateWebhookRequest) =>
+      api<{ secret?: string }>("/api/webhooks", { method: "POST", json: body }),
+    onSuccess: (data, body) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.webhooks.all });
+      onSuccess?.();
+      if (data?.secret) {
+        setCreatedSecret(data.secret);
+      } else {
+        notify.success(`Webhook “${body.name}” added`, { description: hostOf(body.url) });
+        handleOpenChange(false);
+      }
+    },
+    onError: (err, body) => {
+      const e = toApiError(err);
+      // Rejected values (e.g. a localhost or private address) are explained
+      // next to the field, with the dialog left open to fix them.
+      if (e.kind === "validation") {
+        if (/\burl\b/i.test(e.serverMessage ?? "")) setUrlError(describeError(e));
+        else setFormError(describeError(e));
+        return;
+      }
+      notify.error(`Couldn't add a webhook for ${hostOf(body.url)}`, e);
+    },
+  });
+  const isSubmitting = createMutation.isPending;
 
   const urlValid = isValidUrl(url.trim());
   const canSubmit = urlValid && selectedEvents.length > 0 && !isSubmitting;
@@ -127,41 +163,16 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
     );
   };
 
-  const handleCreate = async () => {
+  const handleCreate = () => {
     if (!canSubmit) return;
-    setIsSubmitting(true);
-    try {
-      const res = await fetch("/api/webhooks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim() || "webhook",
-          url: url.trim(),
-          event_types: selectedEvents,
-          bucket_scope: bucketScope.trim() || undefined,
-        }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.error?.message || "Couldn't create webhook");
-      }
-      const data = await res.json();
-      onSuccess();
-      if (data.secret) {
-        setCreatedSecret(data.secret);
-      } else {
-        toast({ title: "Webhook added" });
-        handleOpenChange(false);
-      }
-    } catch (error) {
-      toast({
-        title: "Couldn't create webhook",
-        description: error instanceof Error ? error.message : "Try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsSubmitting(false);
-    }
+    setUrlError(null);
+    setFormError(null);
+    createMutation.mutate({
+      name: name.trim() || "webhook",
+      url: url.trim(),
+      event_types: selectedEvents,
+      bucket_scope: bucketScope.trim() || undefined,
+    });
   };
 
   const reset = () => {
@@ -170,6 +181,9 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
     setBucketScope("");
     setSelectedEvents([]);
     setCreatedSecret(null);
+    setUrlError(null);
+    setFormError(null);
+    createMutation.reset();
   };
 
   function handleOpenChange(next: boolean) {
@@ -217,7 +231,7 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
             className="grid gap-5"
             onSubmit={(e) => {
               e.preventDefault();
-              void handleCreate();
+              handleCreate();
             }}
           >
             <DialogHeader>
@@ -233,14 +247,20 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
                 inputMode="url"
                 placeholder="https://example.com/hooks/beamdrop"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                aria-invalid={url.trim() !== "" && !urlValid}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setUrlError(null);
+                }}
+                aria-invalid={(url.trim() !== "" && !urlValid) || !!urlError}
+                aria-describedby={urlError ? `${uid}-url-error` : undefined}
                 className="font-mono"
                 autoFocus
                 required
               />
-              {url.trim() !== "" && !urlValid && (
+              {url.trim() !== "" && !urlValid ? (
                 <p className="text-xs text-destructive">Enter a full http:// or https:// URL.</p>
+              ) : (
+                <FieldError id={`${uid}-url-error`}>{urlError}</FieldError>
               )}
             </div>
 
@@ -272,40 +292,55 @@ export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWeb
               </div>
             </div>
 
-            <fieldset className="space-y-3">
-              <legend className="mb-2 text-sm font-medium text-foreground">
-                Events{" "}
-                {selectedEvents.length > 0 && (
-                  <span className="font-mono text-xs font-normal text-muted-foreground">
-                    {selectedEvents.length} selected
-                  </span>
-                )}
-              </legend>
-              {EVENT_GROUPS.map(({ group, prefix, events }) => {
-                const all = selectedEvents.includes(`${prefix}.*`);
-                return (
-                  <div key={group} className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-                    <p className="eyebrow w-28 shrink-0">{group}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      <EventChip pressed={all} onClick={() => toggleWildcard(prefix)} title={`${prefix}.*`}>
-                        All
-                      </EventChip>
-                      {events.map((evt) => (
-                        <EventChip
-                          key={evt.value}
-                          pressed={all || selectedEvents.includes(evt.value)}
-                          disabled={all}
-                          onClick={() => toggleEvent(evt.value)}
-                          title={evt.value}
+            <div className="space-y-1.5">
+              <Label htmlFor={`${uid}-events`}>Events</Label>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    id={`${uid}-events`}
+                    type="button"
+                    variant="outline"
+                    className="w-full justify-between px-3 font-normal"
+                  >
+                    <span className={cn("truncate", selectedEvents.length === 0 && "text-muted-foreground")}>
+                      {summarizeEvents(selectedEvents)}
+                    </span>
+                    <ChevronDown className="size-4 shrink-0 opacity-60" strokeWidth={1.75} aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="max-h-80 w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto">
+                  {EVENT_GROUPS.map(({ group, prefix, events }, gi) => {
+                    const all = selectedEvents.includes(`${prefix}.*`);
+                    return (
+                      <DropdownMenuGroup key={group}>
+                        {gi > 0 && <DropdownMenuSeparator />}
+                        <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">{group}</DropdownMenuLabel>
+                        <DropdownMenuCheckboxItem
+                          checked={all}
+                          onSelect={(e) => e.preventDefault()}
+                          onCheckedChange={() => toggleWildcard(prefix)}
                         >
-                          {evt.label}
-                        </EventChip>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </fieldset>
+                          All {group.toLowerCase()}
+                        </DropdownMenuCheckboxItem>
+                        {events.map((evt) => (
+                          <DropdownMenuCheckboxItem
+                            key={evt.value}
+                            checked={all || selectedEvents.includes(evt.value)}
+                            disabled={all}
+                            onSelect={(e) => e.preventDefault()}
+                            onCheckedChange={() => toggleEvent(evt.value)}
+                          >
+                            {evt.label}
+                          </DropdownMenuCheckboxItem>
+                        ))}
+                      </DropdownMenuGroup>
+                    );
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+
+            <FieldError>{formError}</FieldError>
 
             <p className="text-xs text-muted-foreground">
               A signing secret is generated for you and shown once after the webhook is added.

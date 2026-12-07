@@ -1,7 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert } from "lucide-react";
-import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Page, PageHeader } from "@/components/layout/Page";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
+import { ApiError } from "@/lib/api/errors";
+import { describeError } from "@/lib/notify";
 import { cn } from "@/lib/utils";
 
 /* ------------------------------------------------------------------ */
@@ -47,9 +57,9 @@ interface Sample {
 type Period = "15m" | "1h" | "24h";
 
 const PERIODS: { id: Period; label: string; ms: number; words: string }[] = [
-  { id: "15m", label: "15m", ms: 15 * 60_000, words: "15 minutes" },
-  { id: "1h", label: "1h", ms: 60 * 60_000, words: "hour" },
-  { id: "24h", label: "24h", ms: 24 * 60 * 60_000, words: "24 hours" },
+  { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000, words: "15 minutes" },
+  { id: "1h", label: "Last hour", ms: 60 * 60_000, words: "hour" },
+  { id: "24h", label: "Last 24 hours", ms: 24 * 60 * 60_000, words: "24 hours" },
 ];
 
 /*
@@ -76,6 +86,7 @@ function loadHistory(startTime: string): Sample[] {
     const cutoff = Date.now() - HISTORY_MAX_AGE;
     return parsed.samples.filter((s) => typeof s?.t === "number" && s.t >= cutoff);
   } catch {
+    // Unreadable or blocked storage: start a fresh history from live samples.
     return [];
   }
 }
@@ -157,24 +168,20 @@ function StatTile({
   periodWords: string;
 }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-4 shadow-subtle">
-      <p className="eyebrow">{label}</p>
+    <div className="rounded-lg border border-border bg-card p-4">
+      <p className="text-sm text-muted-foreground">{label}</p>
       {value === null ? (
         <Skeleton className="mt-2 h-8 w-24" />
       ) : (
-        <p className="mt-1.5 font-mono text-2xl font-medium tabular-nums tracking-tight text-foreground">
+        <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-foreground">
           {value}
         </p>
       )}
-      <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-        {delta === null ? (
-          <span>No change data yet</span>
-        ) : (
-          <>
-            <span className="text-foreground">{delta}</span> in the last {periodWords}
-          </>
-        )}
-      </p>
+      {delta !== null && (
+        <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+          <span className="text-foreground">{delta}</span> in the last {periodWords}
+        </p>
+      )}
     </div>
   );
 }
@@ -542,28 +549,80 @@ function Meter({ label, used, total, percent }: { label: string; used: number; t
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
+/**
+ * connecting:   first attempt
+ * live:         socket open
+ * reconnecting: dropped, retrying with backoff (server restart, blip)
+ * unreachable:  several retries failed; the server is likely down
+ * offline:      the browser has no network
+ */
+type LiveState = "connecting" | "live" | "reconnecting" | "unreachable" | "offline";
+
+/** Failed attempts before "reconnecting" turns into "unreachable" (~7s). */
+const UNREACHABLE_AFTER = 3;
+
+const LIVE_LABEL: Record<LiveState, string> = {
+  connecting: "Connecting…",
+  live: "Live",
+  reconnecting: "Reconnecting…",
+  unreachable: "Can't reach the server. Retrying",
+  offline: "Offline. Waiting for the network",
+};
+
 export function UsageDashboard() {
   const [stats, setStats] = useState<UsageStats | null>(null);
   const [samples, setSamples] = useState<Sample[]>([]);
-  const [connected, setConnected] = useState(false);
+  const [liveState, setLiveState] = useState<LiveState>("connecting");
+  const connected = liveState === "live";
+  const retryNowRef = useRef<() => void>(() => {});
   const [period, setPeriod] = useState<Period>("1h");
   const [now, setNow] = useState(() => Date.now());
 
-  // Live stats socket with simple reconnect.
+  // Live stats socket. Reconnects with capped backoff; connection trouble is
+  // shown by the quiet indicator in the header (no toasts: a reconnect loop
+  // would produce one per attempt), plus an inline notice if nothing loaded.
   useEffect(() => {
     let ws: WebSocket | null = null;
     let retry: number | undefined;
+    let attempt = 0;
     let disposed = false;
 
-    const connect = () => {
+    const markDisconnected = () => {
+      if (!navigator.onLine) setLiveState("offline");
+      else setLiveState(attempt >= UNREACHABLE_AFTER ? "unreachable" : "reconnecting");
+    };
+
+    const scheduleReconnect = () => {
+      // Without a network, wait for the "online" event instead of spinning.
+      if (disposed || !navigator.onLine) return;
+      const delay = Math.min(30_000, 1_000 * 2 ** attempt) + Math.random() * 500;
+      attempt += 1;
+      window.clearTimeout(retry);
+      retry = window.setTimeout(connect, delay);
+    };
+
+    function connect() {
+      if (disposed || ws) return;
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws/stats`);
-      ws.onopen = () => setConnected(true);
+      try {
+        ws = new WebSocket(`${protocol}//${window.location.host}/ws/stats`);
+      } catch {
+        // Only a malformed URL or blocked port throws; retry like a drop.
+        ws = null;
+        markDisconnected();
+        scheduleReconnect();
+        return;
+      }
+      ws.onopen = () => {
+        attempt = 0;
+        setLiveState("live");
+      };
       ws.onmessage = (e) => {
         let data: UsageStats;
         try {
           data = JSON.parse(e.data);
         } catch {
+          // Malformed frame: skip it, the next sample replaces it.
           return;
         }
         if (typeof data?.requests !== "number" || !data.startTime) return;
@@ -582,17 +641,51 @@ export function UsageDashboard() {
           return trimmed;
         });
       };
+      // onclose always follows onerror; reconnect is handled there.
+      ws.onerror = () => {};
       ws.onclose = () => {
-        setConnected(false);
-        if (!disposed) retry = window.setTimeout(connect, 5000);
+        ws = null;
+        if (disposed) return;
+        markDisconnected();
+        scheduleReconnect();
       };
+    }
+
+    // Skip the remaining backoff when the network or the tab comes back, or
+    // when the user asks.
+    const retryNow = () => {
+      if (disposed || ws) return;
+      window.clearTimeout(retry);
+      attempt = 0;
+      setLiveState("reconnecting");
+      connect();
     };
+    retryNowRef.current = retryNow;
+    const onOffline = () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) setLiveState("offline");
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") retryNow();
+    };
+    window.addEventListener("online", retryNow);
+    window.addEventListener("offline", onOffline);
+    document.addEventListener("visibilitychange", onVisible);
 
     connect();
     return () => {
       disposed = true;
       window.clearTimeout(retry);
-      ws?.close();
+      window.removeEventListener("online", retryNow);
+      window.removeEventListener("offline", onOffline);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+        ws = null;
+      }
     };
   }, []);
 
@@ -662,41 +755,70 @@ export function UsageDashboard() {
     : 0;
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">Usage</h1>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+    <Page>
+      <PageHeader
+        title="Usage"
+        description={
+          <span className="flex flex-wrap items-center gap-x-2">
             <span className="inline-flex items-center gap-1.5">
               <span
                 className={cn(
                   "inline-block size-1.5 rounded-full",
-                  connected ? "bg-success animate-pulse-dot" : "bg-muted-foreground",
+                  connected
+                    ? "bg-success animate-pulse-dot"
+                    : liveState === "unreachable" || liveState === "offline"
+                      ? "bg-destructive"
+                      : "bg-muted-foreground",
                 )}
                 aria-hidden="true"
               />
-              {connected ? "Live" : "Reconnecting…"}
+              <span role="status" aria-live="polite">
+                {LIVE_LABEL[liveState]}
+              </span>
             </span>
             {stats && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Up <span className="font-mono tabular-nums text-foreground">{formatUptime(stats.startTime)}</span>
+                  Up <span className="tabular-nums text-foreground">{formatUptime(stats.startTime)}</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>Totals since {new Date(stats.startTime).toLocaleDateString()}</span>
               </>
             )}
-          </p>
+          </span>
+        }
+        actions={
+          <Select value={period} onValueChange={(v) => setPeriod(v as Period)}>
+            <SelectTrigger aria-label="Period" className="w-44">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {PERIODS.map(({ id, label }) => (
+                <SelectItem key={id} value={id}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        }
+      />
+
+      {!stats && (liveState === "unreachable" || liveState === "offline") && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-lg border border-border bg-destructive/10 px-4 py-2.5 text-sm text-destructive"
+        >
+          <span className="flex items-center gap-2">
+            <CircleAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            Couldn't load usage stats.{" "}
+            {describeError(new ApiError({ kind: liveState === "offline" ? "offline" : "unreachable" }))}
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => retryNowRef.current()}>
+            Try again
+          </Button>
         </div>
-        <ContinuousTabs
-          aria-label="Period"
-          tabs={PERIODS.map(({ id, label }) => ({ id, label }))}
-          activeId={period}
-          onChange={(id) => setPeriod(id as Period)}
-          className="self-start sm:self-auto"
-        />
-      </header>
+      )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile
@@ -789,6 +911,6 @@ export function UsageDashboard() {
           </div>
         </section>
       )}
-    </div>
+    </Page>
   );
 }

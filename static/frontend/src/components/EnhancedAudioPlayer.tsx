@@ -18,15 +18,42 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 /* ------------------------------------------------------------------------ */
 /* Shared media pieces (also used by EnhancedVideoPlayer)                    */
 /* ------------------------------------------------------------------------ */
+
+/**
+ * Turns a media element's MediaError into a reason plus what to do next. The
+ * caller shows it inline next to a download fallback.
+ */
+export function describeMediaError(
+  error: MediaError | null | undefined,
+  kind: "audio" | "video",
+): string {
+  const noun = kind === "audio" ? "audio file" : "video";
+  switch (error?.code) {
+    case 1: // MEDIA_ERR_ABORTED
+      return `Loading the ${noun} was stopped before it finished. Close and reopen the preview, or download it instead.`;
+    case 2: // MEDIA_ERR_NETWORK
+      return `The ${noun} stopped loading because of a network problem. Check your connection, or download it instead.`;
+    case 3: // MEDIA_ERR_DECODE
+      return `This ${noun} is damaged or uses an encoding your browser can't decode. Download it to open it in another app.`;
+    case 4: // MEDIA_ERR_SRC_NOT_SUPPORTED (also reported when the server refuses the file)
+      return `Your browser can't play this format, or the file is no longer available. Download it to open it in another app.`;
+    default:
+      return `Your browser couldn't play this ${noun}. Download it to open it in another app.`;
+  }
+}
 
 export function formatTimecode(time: number, forceHours = false): string {
   if (!Number.isFinite(time) || time < 0) time = 0;
@@ -91,41 +118,29 @@ export function SpeedMenu({
   onChange: (rate: number) => void;
 }) {
   return (
-    <Popover>
-      <PopoverTrigger asChild>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
           size="sm"
-          className="min-w-[3rem] px-2 font-mono text-xs tabular-nums"
+          className="min-w-[3rem] px-2 text-xs tabular-nums"
           aria-label={`Playback speed, ${rate}×`}
           title="Playback speed"
         >
           {rate}×
         </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-44 p-1">
-        <p className="eyebrow px-2 pb-1 pt-1.5">Speed</p>
-        <div role="radiogroup" aria-label="Playback speed" className="grid">
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuLabel>Playback speed</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={String(rate)} onValueChange={(v) => onChange(Number(v))}>
           {PLAYBACK_RATES.map((r) => (
-            <button
-              key={r}
-              type="button"
-              role="radio"
-              aria-checked={rate === r}
-              onClick={() => onChange(r)}
-              className={cn(
-                "flex h-8 items-center justify-between rounded-md px-2 font-mono text-xs tabular-nums transition-colors duration-150 hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                rate === r ? "text-primary" : "text-foreground",
-              )}
-            >
-              {r === 1 ? "1× normal" : `${r}×`}
-              {rate === r && (
-                <span className="size-1.5 rounded-full bg-primary" aria-hidden />
-              )}
-            </button>
+            <DropdownMenuRadioItem key={r} value={String(r)} className="tabular-nums">
+              {r === 1 ? "1× (normal)" : `${r}×`}
+            </DropdownMenuRadioItem>
           ))}
-        </div>
-        <div className="mt-1 border-t px-2 pb-1 pt-2 font-mono text-2xs leading-5 text-muted-foreground">
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <div className="px-2 py-1.5 text-xs leading-6 text-muted-foreground">
           <p>
             <Kbd>Space</Kbd> play · <Kbd>←</Kbd>
             <Kbd>→</Kbd> 5s
@@ -135,8 +150,8 @@ export function SpeedMenu({
             <Kbd>L</Kbd> 10s · <Kbd>M</Kbd> mute
           </p>
         </div>
-      </PopoverContent>
-    </Popover>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -167,6 +182,9 @@ export function useMediaControls(
     const m = mediaRef.current;
     if (!m) return;
     if (m.paused || m.ended) {
+      // Rejections here are either an interrupted play() (AbortError, e.g. a
+      // quick pause) or an unplayable source, which the element reports
+      // through its own error event (see describeMediaError).
       m.play().catch(() => {});
     } else {
       m.pause();
@@ -392,7 +410,8 @@ interface EnhancedAudioPlayerProps {
   src: string;
   fileName: string;
   onLoadedData: () => void;
-  onError: () => void;
+  /** Called with a reason and next step when the file can't be played. */
+  onError: (message: string) => void;
 }
 
 export function EnhancedAudioPlayer({
@@ -418,7 +437,7 @@ export function EnhancedAudioPlayer({
         src={src}
         preload="metadata"
         onLoadedMetadata={onLoadedData}
-        onError={onError}
+        onError={(e) => onError(describeMediaError(e.currentTarget.error, "audio"))}
         {...c.mediaProps}
       />
 

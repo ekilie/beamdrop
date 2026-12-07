@@ -1,30 +1,19 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Folder, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  SearchIcon,
-  Loader2,
-  FolderOpen,
-  File,
-  Calendar,
-  HardDrive,
-} from "lucide-react";
-import { toast } from "@/hooks/use-toast";
-import { Card } from "@/components/ui/card";
-import { getFileIcon } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
+import { ActionIcon, StatusIcon } from "@/components/icons/actions";
+import { cn, formatModTime, getFileIcon, getFileTone, readErrorMessage, FOLDER_TONE } from "@/lib/utils";
+import { dirname, displayPath } from "@/lib/filePath";
 
 interface SearchResult {
   name: string;
@@ -35,311 +24,200 @@ interface SearchResult {
 }
 
 interface AdvancedSearchProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   currentPath: string;
+  /** Navigate the browser to a folder path. */
   onNavigate: (path: string) => void;
-  onPreview: (fileName: string) => void;
+  /** Open a file's preview given its full relative path. */
+  onPreview: (path: string) => void;
+  /** Query to start with (e.g. what was typed in the filter). */
+  initialQuery?: string;
 }
 
+/**
+ * Server-side search across folders (GET /search). Opened from the ⌘K
+ * palette ("Search all folders…"). Results open in place: folders navigate,
+ * files open the preview panel.
+ */
 export function AdvancedSearch({
+  open,
+  onOpenChange,
   currentPath,
   onNavigate,
   onPreview,
+  initialQuery = "",
 }: AdvancedSearchProps) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [searchPath, setSearchPath] = useState(currentPath);
+  const [query, setQuery] = useState(initialQuery);
+  const [inThisFolder, setInThisFolder] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
-  const [results, setResults] = useState<SearchResult[]>([]);
+  const [results, setResults] = useState<SearchResult[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [active, setActive] = useState(0);
+  const listRef = useRef<HTMLUListElement>(null);
 
-  const handleSearch = async () => {
-    if (!query.trim()) {
-      toast({
-        title: "Error",
-        description: "Please enter a search query",
-        variant: "destructive",
-      });
-      return;
+  useEffect(() => {
+    if (open) {
+      setQuery(initialQuery);
+      setResults(null);
+      setError(null);
+      setInThisFolder(false);
     }
+  }, [open, initialQuery]);
+
+  const scope = inThisFolder && currentPath !== "." ? currentPath : ".";
+
+  const handleSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const q = query.trim();
+    if (!q || isSearching) return;
 
     setIsSearching(true);
-    setResults([]);
+    setError(null);
     try {
-      const params = new URLSearchParams({
-        q: query,
-        ...(searchPath && searchPath !== "." && { path: searchPath }),
-      });
-
+      const params = new URLSearchParams({ q });
+      if (scope !== ".") params.set("path", scope);
       const response = await fetch(`/search?${params.toString()}`);
-
-      if (response.ok) {
-        const data = await response.json();
-        setResults(data.results || []);
-
-        if (data.count === 0) {
-          toast({
-            title: "No Results Found",
-            description: `No files or folders matching "${query}"`,
-          });
-        } else {
-          toast({
-            title: "Search Complete",
-            description: `Found ${data.count} result${
-              data.count !== 1 ? "s" : ""
-            }`,
-          });
-        }
-      } else {
-        throw new Error("Search failed");
+      if (!response.ok) {
+        setError(await readErrorMessage(response, "Search failed."));
+        setResults(null);
+        return;
       }
-    } catch (error) {
-      toast({
-        title: "Search Error",
-        description: "Failed to search files. Please try again.",
-        variant: "destructive",
-      });
+      const data = await response.json();
+      setResults(data.results ?? []);
+      setActive(0);
+    } catch {
+      setError("Check your connection and try again.");
     } finally {
       setIsSearching(false);
     }
   };
 
-  const handleResultClick = (result: SearchResult) => {
-    if (result.isDir) {
-      onNavigate(result.path);
-    } else {
-      onPreview(result.name);
-    }
-    setOpen(false);
+  const openResult = (result: SearchResult) => {
+    if (result.isDir) onNavigate(result.path);
+    else onPreview(result.path);
+    onOpenChange(false);
   };
 
-  const formatFileSize = (size: string) => {
-    if (!size || size === "0 B") return "-";
-    return size;
-  };
-
-  const formatDate = (dateString: string) => {
-    try {
-      return new Date(dateString).toLocaleDateString();
-    } catch {
-      return "Unknown";
+  const onListKeyDown = (e: React.KeyboardEvent) => {
+    if (!results || results.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next =
+        e.key === "ArrowDown" ? (active + 1) % results.length : (active - 1 + results.length) % results.length;
+      setActive(next);
+      listRef.current?.querySelectorAll("button")[next]?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter" && results[active] && (e.target as HTMLElement).tagName !== "INPUT") {
+      e.preventDefault();
+      openResult(results[active]);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="gap-2">
-          <SearchIcon className="w-4 h-4" />
-          <span className="font-mono text-xs font-bold uppercase tracking-wide hidden md:inline">
-            Advanced Search
-          </span>
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-[700px] max-h-[90vh] w-[95vw] flex flex-col">
-        <DialogHeader className="flex-shrink-0">
-          <DialogTitle className="flex items-center gap-2">
-            <SearchIcon className="w-5 h-5" />
-            <span className="font-mono uppercase tracking-wide">
-              Advanced File Search
-            </span>
-          </DialogTitle>
-          <DialogDescription className="font-mono text-xs">
-            Search for files and folders across your file system with powerful
-            filtering
-          </DialogDescription>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-4 sm:max-w-xl" onKeyDown={onListKeyDown}>
+        <DialogHeader>
+          <DialogTitle>Search all folders</DialogTitle>
+          <DialogDescription>Match names, extensions or patterns like *.pdf or report.*</DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col flex-1 min-h-0 gap-4">
-          <div className="grid gap-4 flex-shrink-0">
-            <div className="grid gap-2">
-              <Label
-                htmlFor="query"
-                className="font-mono text-xs uppercase flex items-center gap-2"
-              >
-                <SearchIcon className="w-3 h-3" />
-                Search Query
-              </Label>
+        <form onSubmit={handleSearch} className="space-y-3">
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <span className="pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 text-muted-foreground">
+                <ActionIcon.search size={16} />
+              </span>
               <Input
-                id="query"
+                aria-label="Search query"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isSearching) {
-                    handleSearch();
-                  }
-                }}
-                placeholder="Enter filename, extension, or pattern (e.g., *.pdf, report.*)"
-                className="font-mono"
-                disabled={isSearching}
+                placeholder="Search by name"
+                className="pl-9 font-mono"
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
               />
             </div>
-
-            <div className="grid gap-2">
-              <Label
-                htmlFor="searchPath"
-                className="font-mono text-xs uppercase flex items-center gap-2"
-              >
-                <FolderOpen className="w-3 h-3" />
-                Search Path (Optional)
+            <Button type="submit" disabled={isSearching || !query.trim()}>
+              {isSearching ? <Loader2 className="animate-spin" /> : null}
+              Search
+            </Button>
+          </div>
+          {currentPath !== "." && (
+            <div className="flex items-center gap-2">
+              <Switch id="search-scope" checked={inThisFolder} onCheckedChange={setInThisFolder} />
+              <Label htmlFor="search-scope" className="text-sm font-normal text-muted-foreground">
+                Only in <span className="font-mono text-foreground">{displayPath(currentPath)}</span>
               </Label>
-              <Input
-                id="searchPath"
-                value={searchPath}
-                onChange={(e) => setSearchPath(e.target.value)}
-                placeholder="Leave empty to search all files"
-                className="font-mono"
-                disabled={isSearching}
-              />
-              <p className="text-xs text-muted-foreground font-mono">
-                Current path: {currentPath}
-              </p>
             </div>
-          </div>
+          )}
+        </form>
 
-          <Separator className="flex-shrink-0" />
+        <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin" aria-live="polite">
+          {error && (
+            <p className="flex items-center gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
+              <StatusIcon.error size={16} />
+              {error}
+            </p>
+          )}
 
-          <div className="flex-1 min-h-0 overflow-auto">
-            {/* Results Section */}
-            {results.length > 0 && (
-              <div className="h-full flex flex-col">
-                <div className="flex items-center justify-between mb-3 flex-shrink-0">
-                  <Label className="font-mono text-xs uppercase">
-                    Search Results
-                  </Label>
-                  <Badge variant="secondary" className="font-mono">
-                    {results.length} {results.length === 1 ? "item" : "items"}
-                  </Badge>
-                </div>
+          {results && results.length === 0 && !error && (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              Nothing matches “<span className="font-mono text-foreground">{query}</span>”.
+            </p>
+          )}
 
-                <ScrollArea className="flex-1 border rounded-lg">
-                  <div className="p-2 space-y-2">
-                    {results.map((result, idx) => (
-                      <Card
-                        key={`${result.path}-${idx}`}
-                        className="p-3 hover:bg-muted/50 cursor-pointer transition-colors border-border/50"
-                        onClick={() => handleResultClick(result)}
+          {results && results.length > 0 && (
+            <>
+              <p className="eyebrow mb-1.5">
+                {results.length} {results.length === 1 ? "result" : "results"}
+              </p>
+              <ul ref={listRef} className="space-y-0.5">
+                {results.map((result, idx) => {
+                  const tone = result.isDir ? FOLDER_TONE : getFileTone(result.name);
+                  return (
+                    <li key={`${result.path}-${idx}`}>
+                      <button
+                        type="button"
+                        onClick={() => openResult(result)}
+                        onMouseEnter={() => setActive(idx)}
+                        onFocus={() => setActive(idx)}
+                        className={cn(
+                          "flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          idx === active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                        )}
                       >
-                        <div className="flex items-start gap-3">
-                          <div className="flex-shrink-0 mt-0.5 text-muted-foreground">
-                            {result.isDir ? (
-                              <FolderOpen className="w-5 h-5 text-blue-500" />
-                            ) : (
-                              getFileIcon(result.name, "w-5 h-5") || (
-                                <File className="w-5 h-5" />
-                              )
-                            )}
-                          </div>
+                        <span className={cn("grid size-8 shrink-0 place-items-center rounded-md", tone.tile)}>
+                          {result.isDir ? (
+                            <Folder className="size-4" strokeWidth={1.75} aria-hidden />
+                          ) : (
+                            getFileIcon(result.name, "size-4 text-current")
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm text-foreground">{result.name}</span>
+                          <span className="block truncate font-mono text-2xs text-muted-foreground" title={result.path}>
+                            {displayPath(dirname(result.path))}
+                          </span>
+                        </span>
+                        <span className="hidden shrink-0 text-right font-mono text-2xs tabular-nums text-muted-foreground sm:block">
+                          {!result.isDir && <span className="block">{result.size}</span>}
+                          <span className="block">{formatModTime(result.modTime)}</span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
 
-                          <div className="flex-1 min-w-0 space-y-1">
-                            <div className="flex items-center gap-2">
-                              <p
-                                className="font-medium text-sm truncate"
-                                title={result.name}
-                              >
-                                {result.name}
-                              </p>
-                              {result.isDir && (
-                                <Badge variant="outline" className="text-xs">
-                                  Folder
-                                </Badge>
-                              )}
-                            </div>
-
-                            <p
-                              className="text-xs text-muted-foreground truncate"
-                              title={result.path}
-                            >
-                              {result.path}
-                            </p>
-
-                            <div className="flex items-center gap-4 text-xs text-muted-foreground">
-                              <div className="flex items-center gap-1">
-                                <HardDrive className="w-3 h-3" />
-                                <span>{formatFileSize(result.size)}</span>
-                              </div>
-                              <div className="flex items-center gap-1">
-                                <Calendar className="w-3 h-3" />
-                                <span>{formatDate(result.modTime)}</span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </Card>
-                    ))}
-                  </div>
-                </ScrollArea>
-              </div>
-            )}
-
-            {/* Empty State */}
-            {!isSearching && results.length === 0 && query && (
-              <div className="h-full flex items-center justify-center text-center p-8">
-                <div className="space-y-2">
-                  <SearchIcon className="w-12 h-12 text-muted-foreground/50 mx-auto" />
-                  <p className="font-mono text-sm text-muted-foreground">
-                    No results found for "{query}"
-                  </p>
-                  <p className="font-mono text-xs text-muted-foreground">
-                    Try adjusting your search terms or path
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Loading State */}
-            {isSearching && (
-              <div className="h-full flex items-center justify-center text-center p-8">
-                <div className="space-y-3">
-                  <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto" />
-                  <p className="font-mono text-sm text-muted-foreground">
-                    Searching for "{query}"...
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Initial State - No search performed */}
-            {!isSearching && results.length === 0 && !query && (
-              <div className="h-full flex items-center justify-center text-center p-8">
-                <div className="space-y-2">
-                  <SearchIcon className="w-12 h-12 text-muted-foreground/50 mx-auto" />
-                  <p className="font-mono text-sm text-muted-foreground">
-                    Enter a search query to find files and folders
-                  </p>
-                  <p className="font-mono text-xs text-muted-foreground">
-                    You can search by name, extension, or pattern
-                  </p>
-                </div>
-              </div>
-            )}
-          </div>
+          {!results && !error && !isSearching && (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              Results open in place: folders navigate, files open in the preview panel.
+            </p>
+          )}
         </div>
-
-        <DialogFooter className="flex-shrink-0 gap-2 sm:gap-0 mt-2 sticky bottom-0 bg-background pt-2 pb-1 border-t border-border sm:border-t-0">
-          <Button
-            variant="outline"
-            onClick={() => setOpen(false)}
-            disabled={isSearching}
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={handleSearch}
-            disabled={isSearching || !query.trim()}
-            className="min-w-24"
-          >
-            {isSearching ? (
-              <>
-                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                Searching...
-              </>
-            ) : (
-              <>
-                <SearchIcon className="w-4 h-4 mr-2" />
-                Search
-              </>
-            )}
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

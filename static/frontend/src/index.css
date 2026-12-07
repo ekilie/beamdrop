@@ -1,99 +1,145 @@
+@import "@fontsource-variable/bricolage-grotesque/index.css";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/*
+  Beamdrop design system
+  ----------------------
+  Palette: warm "kiln" neutrals (hue 24–36) with a toasted-copper brand,
+  sage for healthy/online states, and a cool slate-blue used ONLY as the
+  counterpoint inside the mesh gradient so the brown never goes muddy.
+
+  Type:   Bricolage Grotesque (display) · IBM Plex Sans (UI) · IBM Plex Mono (data)
+  Radius: 6px controls · 10px panels · 14px hero surfaces (see tailwind.config.ts)
+
+  All colours are HSL channel triplets so Tailwind's /opacity modifiers work.
+*/
 
 @layer base {
   :root {
-    --background: 45 15% 95%;
-    --foreground: 24 10% 15%;
+    /* Surfaces */
+    --background: 38 24% 96.5%;
+    --foreground: 24 18% 11%;
+    --card: 40 30% 99%;
+    --card-foreground: 24 18% 11%;
+    --popover: 40 30% 99%;
+    --popover-foreground: 24 18% 11%;
+    --surface-sunken: 36 18% 93%;
 
-    --card: 0 0% 100%;
-    --card-foreground: 24 10% 15%;
+    /* Brand: toasted copper */
+    --primary: 21 52% 34%;
+    --primary-foreground: 38 40% 97%;
+    --primary-soft: 24 48% 92%;
 
-    --popover: 0 0% 100%;
-    --popover-foreground: 24 10% 15%;
+    --secondary: 34 16% 91%;
+    --secondary-foreground: 24 18% 14%;
 
-    --primary: 24 45% 35%;
-    --primary-foreground: 45 15% 95%;
+    --muted: 34 14% 92%;
+    --muted-foreground: 25 9% 38%;
 
-    --secondary: 45 10% 85%;
-    --secondary-foreground: 24 10% 15%;
+    /* shadcn "accent" = hover/selected surface (not a brand colour) */
+    --accent: 32 22% 90%;
+    --accent-foreground: 24 18% 11%;
 
-    --muted: 45 8% 88%;
-    --muted-foreground: 24 5% 45%;
-
-    --accent: 82 25% 70%;
-    --accent-foreground: 24 10% 15%;
-
-    --destructive: 0 65% 50%;
+    /* Status */
+    --success: 104 22% 36%;
+    --success-foreground: 100 30% 97%;
+    --warning: 36 82% 42%;
+    --warning-foreground: 36 60% 97%;
+    --info: 212 32% 42%;
+    --info-foreground: 210 40% 97%;
+    --destructive: 6 66% 46%;
     --destructive-foreground: 0 0% 98%;
 
-    --border: 45 8% 75%;
-    --input: 45 8% 88%;
-    --ring: 24 45% 35%;
+    --border: 30 14% 85%;
+    --border-strong: 28 12% 74%;
+    --input: 30 14% 82%;
+    --ring: 21 52% 40%;
 
-    --shadow-subtle: 0 1px 3px 0 hsl(24 10% 15% / 0.1);
-    --shadow-medium: 0 4px 6px -1px hsl(24 10% 15% / 0.1);
+    /* Mesh gradient stops (login hero, share page) */
+    --mesh-1: 22 58% 46%;   /* copper */
+    --mesh-2: 38 62% 72%;   /* sand */
+    --mesh-3: 104 18% 62%;  /* sage */
+    --mesh-4: 214 30% 48%;  /* slate counterpoint */
+    --mesh-5: 18 40% 22%;   /* espresso */
 
-    --transition-smooth: all 0.2s ease-in-out;
+    --radius: 0.375rem;
 
-    --radius: 0.25rem;
+    --shadow-subtle: 0 1px 2px 0 hsl(24 30% 20% / 0.06);
+    --shadow-medium: 0 1px 2px hsl(24 30% 20% / 0.06), 0 6px 16px -6px hsl(24 30% 20% / 0.14);
+    --shadow-float: 0 1px 2px hsl(24 30% 20% / 0.08), 0 18px 40px -12px hsl(24 30% 20% / 0.28);
 
-    --sidebar-background: 0 0% 98%;
-
-    --sidebar-foreground: 240 5.3% 26.1%;
-
-    --sidebar-primary: 240 5.9% 10%;
-
-    --sidebar-primary-foreground: 0 0% 98%;
-
-    --sidebar-accent: 240 4.8% 95.9%;
-
-    --sidebar-accent-foreground: 240 5.9% 10%;
-
-    --sidebar-border: 220 13% 91%;
-
-    --sidebar-ring: 217.2 91.2% 59.8%;
+    --sidebar-background: 36 22% 94.5%;
+    --sidebar-foreground: 24 14% 18%;
+    --sidebar-primary: 21 52% 34%;
+    --sidebar-primary-foreground: 38 40% 97%;
+    --sidebar-accent: 32 20% 89%;
+    --sidebar-accent-foreground: 24 18% 11%;
+    --sidebar-border: 30 14% 86%;
+    --sidebar-ring: 21 52% 40%;
   }
 
   .dark {
-    --background: 240 5.9% 10%;
-    --foreground: 240 4.8% 95.9%;
+    --background: 24 10% 6.5%;
+    --foreground: 34 22% 91%;
+    --card: 24 9% 9%;
+    --card-foreground: 34 22% 91%;
+    --popover: 24 9% 10%;
+    --popover-foreground: 34 22% 91%;
+    --surface-sunken: 24 10% 5%;
 
-    --card: 240 5.9% 10%;
-    --card-foreground: 240 4.8% 95.9%;
+    --primary: 25 58% 60%;
+    --primary-foreground: 24 30% 8%;
+    --primary-soft: 24 30% 16%;
 
-    --popover: 240 3.7% 15.9%;
-    --popover-foreground: 240 4.8% 95.9%;
+    --secondary: 24 7% 14%;
+    --secondary-foreground: 34 22% 91%;
 
-    --primary: 24 45% 35%;
-    --primary-foreground: 0 0% 100%;
+    --muted: 24 7% 13%;
+    --muted-foreground: 30 9% 62%;
 
-    --secondary: 240 3.7% 15.9%;
-    --secondary-foreground: 240 4.8% 95.9%;
+    --accent: 24 9% 15%;
+    --accent-foreground: 34 22% 93%;
 
-    --muted: 240 3.7% 15.9%;
-    --muted-foreground: 240 5% 64.9%;
+    --success: 100 24% 58%;
+    --success-foreground: 100 30% 8%;
+    --warning: 38 78% 58%;
+    --warning-foreground: 36 60% 8%;
+    --info: 212 38% 66%;
+    --info-foreground: 212 40% 8%;
+    --destructive: 6 62% 56%;
+    --destructive-foreground: 0 0% 98%;
 
-    --accent: 82 25% 70%;
-    --accent-foreground: 240 4.8% 95.9%;
+    --border: 24 7% 16%;
+    --border-strong: 24 7% 24%;
+    --input: 24 7% 19%;
+    --ring: 25 58% 60%;
 
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 240 4.8% 95.9%;
+    --mesh-1: 22 60% 40%;
+    --mesh-2: 34 50% 52%;
+    --mesh-3: 104 16% 38%;
+    --mesh-4: 216 34% 30%;
+    --mesh-5: 20 30% 8%;
 
-    --border: 240 3.7% 15.9%;
-    --input: 240 3.7% 15.9%;
-    --ring: 24 45% 35%;
+    --shadow-subtle: 0 1px 2px 0 hsl(0 0% 0% / 0.4);
+    --shadow-medium: 0 1px 2px hsl(0 0% 0% / 0.4), 0 8px 20px -8px hsl(0 0% 0% / 0.6);
+    --shadow-float: 0 1px 2px hsl(0 0% 0% / 0.5), 0 24px 48px -16px hsl(0 0% 0% / 0.7);
 
-    --sidebar-background: 240 5.9% 10%;
-    --sidebar-foreground: 240 4.8% 95.9%;
-    --sidebar-primary: 24 45% 35%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 240 3.7% 15.9%;
-    --sidebar-accent-foreground: 240 4.8% 95.9%;
-    --sidebar-border: 240 3.7% 15.9%;
-    --sidebar-ring: 24 45% 35%;
+    --sidebar-background: 24 10% 7.5%;
+    --sidebar-foreground: 34 16% 80%;
+    --sidebar-primary: 25 58% 60%;
+    --sidebar-primary-foreground: 24 30% 8%;
+    --sidebar-accent: 24 9% 13%;
+    --sidebar-accent-foreground: 34 22% 93%;
+    --sidebar-border: 24 7% 14%;
+    --sidebar-ring: 25 58% 60%;
   }
 }
 
@@ -102,43 +148,132 @@
     @apply border-border;
   }
 
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "ss02", "cv01";
+  }
+
+  h1, h2, h3 {
+    @apply font-display tracking-tight;
+    text-wrap: balance;
+  }
+
+  /* Tabular numbers anywhere data is shown */
+  .font-mono, code, kbd, samp, pre {
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+
+  ::selection {
+    background: hsl(var(--primary) / 0.22);
+  }
+
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  /* Small uppercase mono label used for section eyebrows and table heads */
+  .eyebrow {
+    @apply font-sans text-xs font-medium text-muted-foreground;
+  }
+
+  /* Grainy mesh gradient: layered radial "aurora" + SVG fractal-noise grain */
+  .mesh-gradient {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: hsl(var(--mesh-5));
+    background-image:
+      radial-gradient(60% 55% at 12% 8%, hsl(var(--mesh-2) / 0.95) 0%, transparent 62%),
+      radial-gradient(55% 60% at 88% 18%, hsl(var(--mesh-3) / 0.85) 0%, transparent 60%),
+      radial-gradient(70% 70% at 70% 72%, hsl(var(--mesh-4) / 0.9) 0%, transparent 64%),
+      radial-gradient(80% 70% at 22% 82%, hsl(var(--mesh-1) / 0.95) 0%, transparent 66%),
+      linear-gradient(160deg, hsl(var(--mesh-2)) 0%, hsl(var(--mesh-1)) 45%, hsl(var(--mesh-5)) 100%);
+  }
+
+  .mesh-gradient::after {
+    content: "";
+    position: absolute;
+    inset: -50%;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0.38;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1.4 -0.2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  }
+
+  .mesh-gradient > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Standalone grain overlay for any surface */
+  .grain {
+    position: relative;
+    isolation: isolate;
+  }
+  .grain::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.05;
+    border-radius: inherit;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  }
+  .dark .grain::before {
+    opacity: 0.07;
+  }
+
+  /* Hairline dotted grid, used behind empty states and the dashboard header */
+  .dot-grid {
+    background-image: radial-gradient(hsl(var(--border-strong)) 1px, transparent 1px);
+    background-size: 16px 16px;
   }
 }
 
 @layer utilities {
-
-  /* Custom scrollbar styles for better UI */
-  .scrollbar-thin {
-    scrollbar-width: thin;
-    scrollbar-color: hsl(var(--muted)) transparent;
+  /* Touch devices have no hover: reveal hover-only affordances */
+  @media (hover: none) and (pointer: coarse) {
+    .touch-visible {
+      opacity: 1 !important;
+    }
   }
 
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border-strong)) transparent;
+  }
   .scrollbar-thin::-webkit-scrollbar {
     height: 6px;
     width: 6px;
   }
-
   .scrollbar-thin::-webkit-scrollbar-track {
     background: transparent;
   }
-
   .scrollbar-thin::-webkit-scrollbar-thumb {
-    background-color: hsl(var(--muted));
+    background-color: hsl(var(--border-strong));
     border-radius: 3px;
   }
-
   .scrollbar-thin::-webkit-scrollbar-thumb:hover {
     background-color: hsl(var(--muted-foreground));
-  }
-
-  .scrollbar-thumb-muted::-webkit-scrollbar-thumb {
-    background-color: hsl(var(--muted));
-  }
-
-  .scrollbar-track-transparent::-webkit-scrollbar-track {
-    background: transparent;
   }
 
   /* Code Editor Styles */
@@ -153,33 +288,33 @@
     padding: 0 !important;
     margin: 0 !important;
     resize: none !important;
-    caret-color: hsl(var(--foreground)) !important;
+    caret-color: hsl(var(--primary)) !important;
   }
-
   .editor-pre {
     margin: 0 !important;
     padding: 0 !important;
     background: transparent !important;
   }
-
   .editor-pre code {
     font-family: inherit !important;
     font-size: inherit !important;
     line-height: inherit !important;
   }
 
-  /* Prism theme overrides for light mode */
+  /* Prism tokens mapped to the palette */
   .editor-pre .token.comment,
   .editor-pre .token.prolog,
   .editor-pre .token.doctype,
   .editor-pre .token.cdata {
     color: hsl(var(--muted-foreground));
+    font-style: italic;
   }
-
-  .editor-pre .token.punctuation {
-    color: hsl(var(--foreground));
+  .editor-pre .token.punctuation,
+  .editor-pre .token.operator,
+  .editor-pre .token.entity,
+  .editor-pre .token.url {
+    color: hsl(var(--foreground) / 0.75);
   }
-
   .editor-pre .token.property,
   .editor-pre .token.tag,
   .editor-pre .token.boolean,
@@ -187,47 +322,28 @@
   .editor-pre .token.constant,
   .editor-pre .token.symbol,
   .editor-pre .token.deleted {
-    color: hsl(var(--primary));
+    color: hsl(var(--warning));
   }
-
   .editor-pre .token.selector,
   .editor-pre .token.attr-name,
   .editor-pre .token.string,
   .editor-pre .token.char,
   .editor-pre .token.builtin,
   .editor-pre .token.inserted {
-    color: hsl(var(--accent-foreground));
+    color: hsl(var(--success));
   }
-
-  .editor-pre .token.operator,
-  .editor-pre .token.entity,
-  .editor-pre .token.url,
-  .editor-pre .language-css .token.string,
-  .editor-pre .style .token.string {
-    color: hsl(var(--foreground));
-  }
-
   .editor-pre .token.atrule,
   .editor-pre .token.attr-value,
   .editor-pre .token.keyword {
     color: hsl(var(--primary));
   }
-
   .editor-pre .token.function,
   .editor-pre .token.class-name {
-    color: hsl(var(--primary));
+    color: hsl(var(--info));
   }
-
   .editor-pre .token.regex,
   .editor-pre .token.important,
   .editor-pre .token.variable {
-    color: hsl(var(--accent-foreground));
-  }
-
-  /* Touch device support: make hover-only elements visible on touch devices */
-  @media (hover: none) and (pointer: coarse) {
-    .touch-visible {
-      opacity: 1 !important;
-    }
+    color: hsl(var(--destructive));
   }
 }

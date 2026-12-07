@@ -1,162 +1,115 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { Card } from "@/components/ui/card";
-import {
-  Download,
-  Search,
-  Grid3x3,
-  List,
-  Keyboard,
-  Trash2,
-  X,
-  CheckSquare,
-} from "lucide-react";
+import { AnimateIcon } from "@animate-ui/react/icons";
+import { CornerLeftUp, Folder, LayoutGrid, Rows3, X } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { toast } from "@/hooks/use-toast";
+import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSettings } from "@/context/settings";
 import Footer from "@/components/Footer";
-import { FileUploadDialog } from "@/components/FileUploadDialog";
-import FileTable from "@/components/FileTable";
+import FileTable, { type SortField, type SortOrder } from "@/components/FileTable";
+import { FileGridView } from "@/components/FileGridView";
 import { BreadcrumbNav } from "@/components/BreadcrumbNav";
 import { FilePreview } from "@/components/FilePreview";
 import { EmptyState } from "@/components/EmptyState";
-import { FileGridView } from "@/components/FileGridView";
 import { DropZone } from "@/components/DropZone";
+import { FileUploadDialog } from "@/components/FileUploadDialog";
+import { uploadFileXHR } from "@/components/FileUploadModule";
 import { CreateFolderDialog } from "@/components/CreateFolderDialog";
+import { RenameDialog } from "@/components/RenameDialog";
+import { MoveDialog } from "@/components/MoveDialog";
+import { ShareLinkDialog } from "@/components/ShareLinkDialog";
 import { AdvancedSearch } from "@/components/AdvancedSearch";
 import { CodeEditorDialog } from "@/components/CodeEditorDialog";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { Progress } from "@/components/ui/progress";
-import { normalizeFilePath } from "@/lib/filePath";
+import type { FileActions, FileItem } from "@/components/FileActionsMenu";
+import { ActionIcon, StatusIcon } from "@/components/icons/actions";
+import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
+import SplitButton from "@/components/watermelon/split-button";
+import { CommandSearch, type CommandItem } from "@/components/watermelon/command-search";
+import { cn, getFileIcon, parseModTime, parseSize, readErrorMessage } from "@/lib/utils";
+import { dirname, displayPath, downloadUrl, joinPath, normalizeFilePath } from "@/lib/filePath";
 
-export interface FileItem {
-  name: string;
-  size: string;
-  isDir: boolean;
-  modTime: string;
-  path: string;
-  isStarred?: boolean;
+export type { FileItem };
+
+type ViewMode = "table" | "grid";
+const isViewMode = (v: string): v is ViewMode => v === "table" || v === "grid";
+
+const NEW_OPTIONS = [
+  { label: "Upload files", icon: <ActionIcon.upload /> },
+  { label: "New folder", icon: <ActionIcon.newFolder /> },
+  { label: "New file", icon: <ActionIcon.newFile /> },
+];
+
+const isEditableTarget = (target: EventTarget | null) => {
+  const el = target as HTMLElement | null;
+  return !!el?.closest?.("input, textarea, select, [contenteditable='true'], [contenteditable='']");
+};
+
+/** True while a dialog, sheet or menu owns the keyboard. */
+const overlayOpen = () =>
+  !!document.querySelector(
+    "[role='dialog'][data-state='open'], [role='alertdialog'][data-state='open'], [role='menu'][data-state='open']",
+  );
+
+function triggerDownload(path: string, name: string) {
+  const link = document.createElement("a");
+  link.href = downloadUrl(path);
+  link.download = name;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 const Index = () => {
   const navigate = useNavigate();
   const { path: searchPath } = useSearch({ from: "/_authenticated/" });
   const currentPath = normalizeFilePath(searchPath);
+  const { showHiddenFiles, setShowHiddenFiles } = useSettings();
+
+  /* ------------------------------ data ------------------------------ */
 
   const [files, setFiles] = useState<FileItem[]>([]);
-  const [filteredFiles, setFilteredFiles] = useState<FileItem[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [previewFile, setPreviewFile] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"table" | "grid">("table");
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [starredFiles, setStarredFiles] = useState<Set<string>>(new Set());
-  const [dropUploadProgress, setDropUploadProgress] = useState<number | null>(
-    null,
-  );
-  const uploadDialogRef = useRef<{ open: () => void }>(null);
-  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
-
-  const toggleFileSelection = (fileName: string) => {
-    setSelectedFiles((prev) => {
-      const next = new Set(prev);
-      if (next.has(fileName)) {
-        next.delete(fileName);
-      } else {
-        next.add(fileName);
-      }
-      return next;
-    });
-  };
-
-  const selectAllFiles = () => {
-    if (selectedFiles.size === filteredFiles.length) {
-      setSelectedFiles(new Set());
-    } else {
-      setSelectedFiles(new Set(filteredFiles.map((f) => f.name)));
-    }
-  };
-
-  const clearSelection = () => setSelectedFiles(new Set());
-
-  const batchDelete = async () => {
-    const names = Array.from(selectedFiles);
-    let successCount = 0;
-    for (const name of names) {
-      try {
-        const filePath = currentPath === "." ? name : `${currentPath}/${name}`;
-        const response = await fetch("/trash", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sourcePath: filePath }),
-        });
-        if (response.ok) successCount++;
-      } catch {
-        // Continue with the rest of the batch; failures are reflected in the count.
-      }
-    }
-    clearSelection();
-    fetchFiles();
-    toast({
-      title: "Moved to Trash",
-      description: `${successCount} of ${names.length} item(s) moved to trash.`,
-    });
-  };
-
-  const batchDownload = () => {
-    for (const name of selectedFiles) {
-      const filePath = currentPath === "." ? name : `${currentPath}/${name}`;
-      const link = document.createElement("a");
-      link.href = `/download?file=${encodeURIComponent(filePath)}`;
-      link.download = name;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    }
-    toast({
-      title: "Downloads Started",
-      description: `${selectedFiles.size} file(s) downloading.`,
-    });
-  };
-
-  const fetchStarredFiles = useCallback(async () => {
-    try {
-      const response = await fetch("/starred");
-      if (!response.ok) {
-        throw new Error("Failed to fetch starred files");
-      }
-      const data = await response.json();
-      const starredPaths = new Set<string>(
-        data.starred.map((item: { filePath: string }) => item.filePath),
-      );
-      setStarredFiles(starredPaths);
-    } catch (error) {
-      // Silently fail - starred files are not critical for core functionality
-      console.error("Failed to fetch starred files:", error);
-    }
-  }, []);
 
   const fetchFiles = useCallback(
-    async (path: string = currentPath) => {
+    async (path: string = currentPath, { quiet = false }: { quiet?: boolean } = {}) => {
+      if (!quiet) setIsLoading(true);
       try {
-        setIsLoading(true);
         const response = await fetch(`/files?path=${encodeURIComponent(path)}`);
         if (!response.ok) {
-          throw new Error("Failed to fetch files");
+          setLoadError(await readErrorMessage(response, "Couldn't load this folder."));
+          setFiles([]);
+          return;
         }
         const fileList: FileItem[] = (await response.json()) ?? [];
         setFiles(fileList);
-        setFilteredFiles(fileList);
-      } catch (error) {
-        toast({
-          title: "Error",
-          description: "Failed to fetch files",
-          variant: "destructive",
-        });
+        setLoadError(null);
+      } catch {
+        setLoadError("Couldn't reach the server. Check your connection.");
       } finally {
         setIsLoading(false);
       }
@@ -164,33 +117,18 @@ const Index = () => {
     [currentPath],
   );
 
-  const handleSearch = (term: string) => {
-    setSearchTerm(term);
-    if (!term.trim()) {
-      setFilteredFiles(files);
-    } else {
-      const filtered = files.filter((file) =>
-        file.name.toLowerCase().includes(term.toLowerCase()),
-      );
-      setFilteredFiles(filtered);
-      console.log("Filtered Files:", filtered);
+  const refresh = useCallback(() => fetchFiles(currentPath, { quiet: true }), [fetchFiles, currentPath]);
+
+  const fetchStarredFiles = useCallback(async () => {
+    try {
+      const response = await fetch("/starred");
+      if (!response.ok) return;
+      const data = await response.json();
+      setStarredFiles(new Set<string>((data.starred ?? []).map((item: { filePath: string }) => item.filePath)));
+    } catch {
+      // Stars are not critical for browsing; fail quietly.
     }
-  };
-
-  const handleNavigate = useCallback(
-    (path: string) => {
-      const normalizedPath = normalizeFilePath(path);
-      navigate({
-        to: "/",
-        search: normalizedPath === "." ? {} : { path: normalizedPath },
-      });
-    },
-    [navigate],
-  );
-
-  const handlePreview = (fileName: string) => {
-    setPreviewFile(fileName);
-  };
+  }, []);
 
   useEffect(() => {
     fetchFiles(currentPath);
@@ -200,625 +138,752 @@ const Index = () => {
     fetchStarredFiles();
   }, [fetchStarredFiles]);
 
+  /* --------------------------- view state --------------------------- */
+
+  const [viewMode, setViewMode] = usePersistedState<ViewMode>("beamdrop-view-mode", "table", isViewMode);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [sortField, setSortField] = useState<SortField>("name");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("asc");
+  const filterRef = useRef<HTMLInputElement>(null);
+
+  const handleSort = (field: SortField) => {
+    if (sortField === field) setSortOrder(sortOrder === "asc" ? "desc" : "asc");
+    else {
+      setSortField(field);
+      setSortOrder(field === "modTime" ? "desc" : "asc");
+    }
+  };
+
+  const hiddenCount = useMemo(() => files.filter((f) => f.name.startsWith(".")).length, [files]);
+
+  const visibleFiles = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const list = files.filter(
+      (f) => (showHiddenFiles || !f.name.startsWith(".")) && (!term || f.name.toLowerCase().includes(term)),
+    );
+    return list.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1; // folders first, always
+      let cmp = 0;
+      if (sortField === "size" && !a.isDir) cmp = parseSize(a.size) - parseSize(b.size);
+      else if (sortField === "modTime") cmp = parseModTime(a.modTime).getTime() - parseModTime(b.modTime).getTime();
+      if (cmp === 0) cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      return sortOrder === "asc" ? cmp : -cmp;
+    });
+  }, [files, searchTerm, showHiddenFiles, sortField, sortOrder]);
+
+  /* --------------------------- selection ---------------------------- */
+
+  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+  const anchorRef = useRef<string | null>(null);
+
+  const clearSelection = useCallback(() => setSelectedFiles(new Set()), []);
+
+  const toggleFileSelection = (fileName: string, range = false) => {
+    setSelectedFiles((prev) => {
+      const next = new Set(prev);
+      const anchor = anchorRef.current;
+      if (range && anchor && anchor !== fileName) {
+        const names = visibleFiles.map((f) => f.name);
+        const [a, b] = [names.indexOf(anchor), names.indexOf(fileName)].sort((x, y) => x - y);
+        if (a >= 0 && b >= 0) names.slice(a, b + 1).forEach((n) => next.add(n));
+      } else if (next.has(fileName)) {
+        next.delete(fileName);
+      } else {
+        next.add(fileName);
+      }
+      return next;
+    });
+    anchorRef.current = fileName;
+  };
+
+  const selectAllFiles = useCallback(() => {
+    setSelectedFiles((prev) =>
+      visibleFiles.length > 0 && visibleFiles.every((f) => prev.has(f.name))
+        ? new Set()
+        : new Set(visibleFiles.map((f) => f.name)),
+    );
+  }, [visibleFiles]);
+
+  // Leaving a folder resets the per-folder UI.
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        switch (e.key) {
-          case "f": {
-            e.preventDefault();
-            // Focus search input
-            const searchInput = document.querySelector(
-              'input[placeholder="SEARCH FILES..."]',
-            ) as HTMLInputElement;
-            searchInput?.focus();
-            break;
-          }
-          case "r":
-            e.preventDefault();
-            fetchFiles();
-            break;
-        }
+    setSelectedFiles(new Set());
+    setSearchTerm("");
+    anchorRef.current = null;
+  }, [currentPath]);
+
+  // Drop selections that no longer exist (after delete/move/refresh/filter).
+  useEffect(() => {
+    setSelectedFiles((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(visibleFiles.map((f) => f.name));
+      const next = new Set([...prev].filter((n) => visible.has(n)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleFiles]);
+
+  /* ---------------------------- dialogs ----------------------------- */
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [droppedFiles, setDroppedFiles] = useState<File[] | undefined>(undefined);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFileOpen, setNewFileOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<FileItem | null>(null);
+  const [moveTarget, setMoveTarget] = useState<{ names: string[]; mode: "move" | "copy" } | null>(null);
+  const [shareTarget, setShareTarget] = useState<FileItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string[] | null>(null);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+
+  // Preview panel: keep the last file mounted so the close transition can finish.
+  const [preview, setPreview] = useState<{ name: string; dir: string } | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const openPreview = useCallback((fullPath: string) => {
+    const name = fullPath.split("/").pop() ?? fullPath;
+    setPreview({ name, dir: dirname(fullPath) });
+    setPreviewOpen(true);
+  }, []);
+
+  const handleNavigate = useCallback(
+    (path: string) => {
+      const normalizedPath = normalizeFilePath(path);
+      setPreviewOpen(false);
+      navigate({ to: "/", search: normalizedPath === "." ? {} : { path: normalizedPath } });
+    },
+    [navigate],
+  );
+
+  const openUpload = () => {
+    setDroppedFiles(undefined);
+    setUploadOpen(true);
+  };
+
+  const handleNewOption = (name: string) => {
+    if (name === "Upload files") openUpload();
+    else if (name === "New folder") setNewFolderOpen(true);
+    else if (name === "New file") setNewFileOpen(true);
+  };
+
+  /* ---------------------------- actions ----------------------------- */
+
+  const pathOf = useCallback(
+    (file: FileItem) => file.path || joinPath(currentPath, file.name),
+    [currentPath],
+  );
+
+  const deleteEntries = async (names: string[]) => {
+    let ok = 0;
+    let lastError = "";
+    for (const name of names) {
+      try {
+        const response = await fetch("/trash", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sourcePath: joinPath(currentPath, name) }),
+        });
+        if (response.ok) ok++;
+        else lastError = await readErrorMessage(response, "Failed to move to trash.");
+      } catch {
+        lastError = "Check your connection and try again.";
       }
-      if (e.key === "Escape" && searchTerm) {
-        setSearchTerm("");
-      }
+    }
+    if (ok === names.length) {
+      toast({
+        title: names.length === 1 ? "Moved to trash" : `${ok} items moved to trash`,
+        description: names.length === 1 ? names[0] : undefined,
+      });
+    } else {
+      toast({
+        title: ok > 0 ? `Deleted ${ok} of ${names.length}` : "Couldn't delete",
+        description: lastError,
+        variant: "destructive",
+      });
+    }
+    if (ok > 0) {
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        names.forEach((n) => next.delete(n));
+        return next;
+      });
+      refresh();
+    }
+  };
+
+  const toggleStar = async (file: FileItem) => {
+    const filePath = pathOf(file);
+    const wasStarred = file.isStarred ?? starredFiles.has(filePath);
+    const apply = (starred: boolean) => {
+      setStarredFiles((prev) => {
+        const next = new Set(prev);
+        if (starred) next.add(filePath);
+        else next.delete(filePath);
+        return next;
+      });
+      setFiles((prev) => prev.map((f) => (pathOf(f) === filePath ? { ...f, isStarred: starred } : f)));
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [fetchFiles, searchTerm]);
+    apply(!wasStarred); // optimistic
+    try {
+      const response = await fetch("/star", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filePath }),
+      });
+      if (!response.ok) throw new Error(await readErrorMessage(response, "Failed to update star."));
+      const result = await response.json();
+      const isStarred = result.starred === "true" || result.starred === true;
+      apply(isStarred);
+      toast({ title: isStarred ? "Starred" : "Star removed", description: file.name });
+    } catch (err) {
+      apply(wasStarred);
+      toast({
+        title: "Couldn't update star",
+        description: err instanceof Error ? err.message : undefined,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const actions: FileActions = {
+    open: (file) => (file.isDir ? handleNavigate(pathOf(file)) : openPreview(pathOf(file))),
+    download: (file) => {
+      triggerDownload(pathOf(file), file.isDir ? `${file.name}.zip` : file.name);
+      toast({ title: "Download started", description: file.isDir ? `${file.name}.zip` : file.name });
+    },
+    share: (file) => setShareTarget(file),
+    rename: (file) => setRenameTarget(file),
+    move: (file) =>
+      setMoveTarget({
+        names: selectedFiles.has(file.name) && selectedFiles.size > 1 ? [...selectedFiles] : [file.name],
+        mode: "move",
+      }),
+    copy: (file) => setMoveTarget({ names: [file.name], mode: "copy" }),
+    toggleStar: (file) => void toggleStar(file),
+    // Deleting a selected row acts on the whole selection.
+    requestDelete: (file) =>
+      setDeleteTarget(selectedFiles.has(file.name) && selectedFiles.size > 1 ? [...selectedFiles] : [file.name]),
+  };
+
+  const batchDownload = () => {
+    const byName = new Map(files.map((f) => [f.name, f]));
+    let count = 0;
+    for (const name of selectedFiles) {
+      const file = byName.get(name);
+      if (!file) continue;
+      triggerDownload(pathOf(file), file.isDir ? `${name}.zip` : name);
+      count++;
+    }
+    toast({ title: count === 1 ? "Download started" : `${count} downloads started` });
+  };
+
+  /* ------------------------- clipboard paste ------------------------ */
 
   const uploadClipboardImages = useCallback(
     async (images: File[]) => {
-      try {
-        await Promise.all(
-          images.map(
-            (image) =>
-              new Promise<void>((resolve, reject) => {
-                const formData = new FormData();
-                const uniqueSuffix =
-                  typeof crypto !== "undefined" &&
-                  typeof crypto.randomUUID === "function"
-                    ? crypto.randomUUID()
-                    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-                const fileName =
-                  image.name && image.name.trim() !== ""
-                    ? image.name
-                    : `clipboard-${uniqueSuffix}.png`;
-                formData.append("file", image, fileName);
-                if (currentPath !== ".") {
-                  formData.append("path", currentPath);
-                }
-
-                const xhr = new XMLHttpRequest();
-                xhr.open("POST", "/upload");
-                xhr.onload = () => {
-                  if (xhr.status >= 200 && xhr.status < 300) {
-                    resolve();
-                  } else {
-                    reject(new Error("Upload failed"));
-                  }
-                };
-                xhr.onerror = () => reject(new Error("Upload failed"));
-                xhr.send(formData);
-              }),
-          ),
-        );
-
-        fetchFiles();
+      const results = await Promise.all(
+        images.map((image) => {
+          const suffix =
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+          const name = image.name && image.name.trim() !== "" ? image.name : `clipboard-${suffix}.png`;
+          return uploadFileXHR(image, currentPath, undefined, name).promise;
+        }),
+      );
+      const failed = results.filter((r) => !r.ok);
+      const ok = results.length - failed.length;
+      if (ok > 0) {
+        refresh();
         toast({
-          title: "Upload Complete",
-          description:
-            images.length === 1
-              ? "Clipboard image uploaded."
-              : `${images.length} clipboard images uploaded.`,
-        });
-      } catch {
-        toast({
-          title: "Error",
-          description: "Failed to upload clipboard image",
-          variant: "destructive",
+          title: ok === 1 ? "Pasted image uploaded" : `${ok} pasted images uploaded`,
+          description: `Saved to ${displayPath(currentPath)}`,
         });
       }
+      if (failed.length > 0) {
+        toast({ title: "Couldn't upload pasted image", description: failed[0].message, variant: "destructive" });
+      }
     },
-    [currentPath, fetchFiles],
+    [currentPath, refresh],
   );
 
   useEffect(() => {
-    const isEditableTarget = (target: EventTarget | null) => {
-      const element = target as HTMLElement | null;
-      if (!element) return false;
-      return !!element.closest("input, textarea, [contenteditable='true']");
-    };
-
     const handlePaste = (event: ClipboardEvent) => {
-      if (isEditableTarget(event.target)) {
-        return;
-      }
-
-      const items = Array.from(event.clipboardData?.items ?? []);
-      const images = items
+      if (isEditableTarget(event.target) || overlayOpen()) return;
+      const images = Array.from(event.clipboardData?.items ?? [])
         .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
         .map((item) => item.getAsFile())
         .filter((file): file is File => !!file);
-
-      if (images.length === 0) {
-        return;
-      }
-
+      if (images.length === 0) return;
       event.preventDefault();
       void uploadClipboardImages(images);
     };
-
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
   }, [uploadClipboardImages]);
 
-  const handleUploadSuccess = () => {
-    fetchFiles();
-    toast({
-      title: "Success",
-      description: "File uploaded successfully",
-    });
-  };
+  /* ---------------------------- keyboard ---------------------------- */
 
-  const handleDrop = async (droppedFiles: File[]) => {
-    const formData = new FormData();
-    droppedFiles.forEach((file) => {
-      formData.append("file", file);
-    });
+  const keyState = useRef({ selectedFiles, searchTerm, refresh, selectAllFiles, clearSelection });
+  keyState.current = { selectedFiles, searchTerm, refresh, selectAllFiles, clearSelection };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const s = keyState.current;
+      const editable = isEditableTarget(e.target);
+      const mod = e.metaKey || e.ctrlKey;
+
+      // "/" or ⌘F: focus the folder filter
+      if ((e.key === "/" && !mod && !editable) || (mod && !e.shiftKey && e.key.toLowerCase() === "f")) {
+        if (overlayOpen()) return;
+        e.preventDefault();
+        filterRef.current?.focus();
+        filterRef.current?.select();
+        return;
+      }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        s.refresh();
+        return;
+      }
+      if (editable || overlayOpen()) return;
+
+      if (e.key === "Escape" && s.selectedFiles.size > 0) {
+        e.preventDefault();
+        s.clearSelection();
+      } else if (e.key === "Escape" && s.searchTerm) {
+        setSearchTerm("");
+      } else if (mod && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        s.selectAllFiles();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && s.selectedFiles.size > 0) {
+        e.preventDefault();
+        setDeleteTarget([...s.selectedFiles]);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  /* ------------------------ command palette ------------------------- */
+
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const items: CommandItem[] = [
+      {
+        id: "search-all",
+        title: "Search all folders…",
+        section: "Actions",
+        icon: <ActionIcon.search size={16} />,
+        action: () => setSearchOpen(true),
+      },
+      { id: "upload", title: "Upload files", section: "Actions", icon: <ActionIcon.upload size={16} />, action: openUpload },
+      {
+        id: "new-folder",
+        title: "New folder",
+        section: "Actions",
+        icon: <ActionIcon.newFolder size={16} />,
+        action: () => setNewFolderOpen(true),
+      },
+      {
+        id: "new-file",
+        title: "New file",
+        section: "Actions",
+        icon: <ActionIcon.newFile size={16} />,
+        action: () => setNewFileOpen(true),
+      },
+      {
+        id: "view",
+        title: viewMode === "table" ? "Show as grid" : "Show as list",
+        section: "Actions",
+        icon: viewMode === "table" ? <LayoutGrid size={16} strokeWidth={1.75} /> : <Rows3 size={16} strokeWidth={1.75} />,
+        action: () => setViewMode(viewMode === "table" ? "grid" : "table"),
+      },
+      { id: "refresh", title: "Refresh", section: "Actions", icon: <ActionIcon.refresh size={16} />, action: refresh },
+    ];
     if (currentPath !== ".") {
-      formData.append("path", currentPath);
-    }
-
-    setDropUploadProgress(0);
-
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/upload");
-
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            setDropUploadProgress(Math.round((e.loaded / e.total) * 100));
-          }
-        };
-
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            resolve();
-          } else {
-            reject(new Error("Upload failed"));
-          }
-        };
-
-        xhr.onerror = () => reject(new Error("Upload failed"));
-        xhr.send(formData);
-      });
-
-      handleUploadSuccess();
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to upload files",
-        variant: "destructive",
-      });
-    } finally {
-      setDropUploadProgress(null);
-    }
-  };
-
-  const downloadFile = async (fileName: string, event: React.MouseEvent) => {
-    event.stopPropagation();
-    try {
-      const link = document.createElement("a");
-      const filePath =
-        currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-      link.href = `/download?file=${encodeURIComponent(filePath)}`;
-      link.download = fileName;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      toast({
-        title: "Download Started",
-        description: `${fileName} download initiated.`,
-      });
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to download file",
-        variant: "destructive",
+      items.push({
+        id: "up",
+        title: "Up one level",
+        section: "Go to",
+        icon: <CornerLeftUp size={16} strokeWidth={1.75} />,
+        action: () => handleNavigate(dirname(currentPath)),
       });
     }
-  };
-
-  const deleteFile = async (fileName: string, event: React.MouseEvent) => {
-    event.stopPropagation();
-    try {
-      const filePath =
-        currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-      const response = await fetch("/trash", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ sourcePath: filePath }),
+    visibleFiles.slice(0, 200).forEach((f) => {
+      items.push({
+        id: `entry:${f.name}`,
+        title: f.name,
+        section: f.isDir ? "Go to" : "Files here",
+        icon: f.isDir ? <Folder size={16} strokeWidth={1.75} /> : getFileIcon(f.name, "size-4 text-current"),
+        action: () => actions.open(f),
       });
-
-      if (response.ok) {
-        fetchFiles();
-        toast({
-          title: "Moved to Trash",
-          description: `${fileName} has been moved to trash.`,
-        });
-      } else {
-        const error = await response.json();
-        toast({
-          title: "Error",
-          description: error.error || "Failed to move file to trash",
-          variant: "destructive",
-        });
-      }
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to move file to trash",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const toggleStar = async (fileName: string, event: React.MouseEvent) => {
-    event.stopPropagation();
-    const filePath =
-      currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-
-    // Optimistic update
-    const wasStarred = starredFiles.has(filePath);
-    setStarredFiles((prev) => {
-      const next = new Set(prev);
-      if (wasStarred) {
-        next.delete(filePath);
-      } else {
-        next.add(filePath);
-      }
-      return next;
     });
-    // Also update files list optimistically
-    setFiles((prev) =>
-      prev.map((f) => {
-        const fp =
-          f.path || (currentPath === "." ? f.name : `${currentPath}/${f.name}`);
-        if (fp === filePath) {
-          return { ...f, isStarred: !wasStarred };
-        }
-        return f;
-      }),
-    );
-    setFilteredFiles((prev) =>
-      prev.map((f) => {
-        const fp =
-          f.path || (currentPath === "." ? f.name : `${currentPath}/${f.name}`);
-        if (fp === filePath) {
-          return { ...f, isStarred: !wasStarred };
-        }
-        return f;
-      }),
-    );
+    return items;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleFiles, viewMode, currentPath, refresh, handleNavigate]);
 
-    try {
-      const response = await fetch("/star", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ filePath }),
-      });
+  /* ----------------------------- render ----------------------------- */
 
-      if (response.ok) {
-        const result = await response.json();
-        const isStarred = result.starred === "true";
-        toast({
-          title: isStarred ? "Starred" : "Unstarred",
-          description: `${fileName} ${isStarred ? "added to" : "removed from"} starred files.`,
-        });
-      } else {
-        // Rollback on failure
-        setStarredFiles((prev) => {
-          const next = new Set(prev);
-          if (wasStarred) {
-            next.add(filePath);
-          } else {
-            next.delete(filePath);
-          }
-          return next;
-        });
-        await fetchFiles();
-        toast({
-          title: "Error",
-          description: "Failed to update starred status",
-          variant: "destructive",
-        });
-      }
-    } catch (error) {
-      // Rollback on error
-      setStarredFiles((prev) => {
-        const next = new Set(prev);
-        if (wasStarred) {
-          next.add(filePath);
-        } else {
-          next.delete(filePath);
-        }
-        return next;
-      });
-      await fetchFiles();
-      toast({
-        title: "Error",
-        description: "Failed to update starred status",
-        variant: "destructive",
-      });
-    }
-  };
+  const existingNames = useMemo(() => files.map((f) => f.name), [files]);
+  const deleteSubject =
+    deleteTarget && deleteTarget.length === 1 ? `“${deleteTarget[0]}”` : `${deleteTarget?.length ?? 0} items`;
+  const itemCount = visibleFiles.length;
 
   return (
     <DropZone
-      onDrop={handleDrop}
-      className="bg-background min-h-screen flex flex-col"
+      onDrop={(dropped) => {
+        setDroppedFiles(dropped);
+        setUploadOpen(true);
+      }}
+      currentPath={currentPath}
+      className="flex flex-1 flex-col bg-background"
     >
-      {/* Modern Header */}
-      <header className="border-b border-border bg-card backdrop-blur-sm sticky top-0 z-40">
-        <div className="container mx-auto px-4 sm:px-6 py-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            {/* Logo and Breadcrumb */}
-            <div className="flex flex-col gap-3 min-w-0 flex-1 lg:flex-initial">
-              {/* <div className="flex items-center gap-4">
-                <div className="bg-primary p-2 rounded border border-primary shadow-subtle">
-                  <Server className="w-6 h-6 text-primary-foreground" />
-                </div>
-                <div>
-                  <h1 className="text-2xl font-bold font-mono uppercase tracking-wide text-foreground">
-                    beamdrop
-                  </h1>
-                  <p className="text-muted-foreground font-mono text-xs">
-                    FILE MANAGEMENT SYSTEM
-                  </p>
-                </div>
-              </div> */}
+      {/* Toolbar: location left; search, view, the one primary action, overflow right */}
+      <div className="border-b border-border bg-background px-4 py-3 sm:px-6">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div
+            className={cn(
+              "min-w-0 flex-1 transition-opacity duration-150",
+              newMenuOpen && "pointer-events-none opacity-0 md:opacity-100 md:pointer-events-auto",
+            )}
+          >
+            <BreadcrumbNav currentPath={currentPath} onNavigate={handleNavigate} className="max-w-full" />
+          </div>
 
-              {/* Breadcrumb Navigation */}
-              <BreadcrumbNav
-                currentPath={currentPath}
-                onNavigate={handleNavigate}
-                className="max-w-full"
+          <div className="flex items-center justify-end gap-2">
+            <div
+              className={cn(
+                "flex min-w-0 flex-1 items-center gap-2 transition-opacity duration-150 md:flex-none",
+                newMenuOpen && "pointer-events-none opacity-0",
+              )}
+              aria-hidden={newMenuOpen || undefined}
+            >
+              <div className="hidden min-w-0 flex-1 sm:block md:w-64 md:flex-none">
+                <CommandSearch items={commandItems} />
+              </div>
+              <ContinuousTabs
+                aria-label="View"
+                tabs={[
+                  { id: "table", label: "List" },
+                  { id: "grid", label: "Grid" },
+                ]}
+                activeId={viewMode}
+                onChange={(id) => isViewMode(id) && setViewMode(id)}
               />
             </div>
 
-            {/* Search and Upload */}
-            <div className="flex flex-col sm:flex-row gap-3 lg:w-auto w-full flex-shrink-0">
-              <div className="relative flex-1 lg:flex-initial lg:w-80">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <Input
-                  placeholder="SEARCH FILES..."
-                  value={searchTerm}
-                  onChange={(e) => handleSearch(e.target.value)}
-                  className="pl-10 pr-16 font-mono text-sm uppercase tracking-wide border-2 border-border"
-                />
-                {searchTerm && (
-                  <button
-                    onClick={() => setSearchTerm("")}
-                    className="absolute right-3 top-1/2 transform -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                    aria-label="Clear search"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center border border-border rounded-lg p-1 bg-muted/30">
-                  <Button
-                    variant={viewMode === "table" ? "default" : "ghost"}
-                    size="icon"
-                    className="h-7 w-7"
-                    onClick={() => setViewMode("table")}
-                  >
-                    <List className="w-4 h-4" />
+            <SplitButton
+              mainButton={
+                <>
+                  <ActionIcon.create size={16} />
+                  New
+                </>
+              }
+              buttons={NEW_OPTIONS}
+              onSelect={handleNewOption}
+              onOpenChange={setNewMenuOpen}
+              align="end"
+              className="w-20 shrink-0"
+            />
+
+            <DropdownMenu modal={false}>
+              <AnimateIcon animateOnHover asChild>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" aria-label="More folder actions" title="More actions">
+                    <ActionIcon.more size={16} />
                   </Button>
-                  <Button
-                    variant={viewMode === "grid" ? "default" : "ghost"}
-                    size="icon"
-                    className="h-7 w-7"
-                    onClick={() => setViewMode("grid")}
-                  >
-                    <Grid3x3 className="w-4 h-4" />
-                  </Button>
-                </div>
-                <CreateFolderDialog
-                  currentPath={currentPath}
-                  onSuccess={() => fetchFiles()}
-                />
-                <CodeEditorDialog
-                  currentPath={currentPath}
-                  onSaveSuccess={() => fetchFiles()}
-                />
-                <AdvancedSearch
-                  currentPath={currentPath}
-                  onNavigate={handleNavigate}
-                  onPreview={handlePreview}
-                />
-                <FileUploadDialog
-                  currentPath={currentPath}
-                  onUploadComplete={() => fetchFiles()}
-                />
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 text-muted-foreground"
-                    >
-                      <Keyboard className="w-4 h-4" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="bottom"
-                    className="font-mono text-xs space-y-1"
-                  >
-                    <p>
-                      <kbd className="px-1 bg-muted rounded">⌘/Ctrl+F</kbd>{" "}
-                      Search files
-                    </p>
-                    <p>
-                      <kbd className="px-1 bg-muted rounded">⌘/Ctrl+R</kbd>{" "}
-                      Refresh
-                    </p>
-                    <p>
-                      <kbd className="px-1 bg-muted rounded">Esc</kbd> Clear
-                      search
-                    </p>
-                    <p>
-                      <kbd className="px-1 bg-muted rounded">⌘/Ctrl+V</kbd>{" "}
-                      Upload image from clipboard
-                    </p>
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            </div>
+                </DropdownMenuTrigger>
+              </AnimateIcon>
+              <DropdownMenuContent align="end" className="min-w-56">
+                <DropdownMenuItem onSelect={() => setSearchOpen(true)}>
+                  <ActionIcon.search size={16} />
+                  Search all folders…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => refresh()}>
+                  <ActionIcon.refresh size={16} />
+                  Refresh
+                  <DropdownMenuShortcut>⌘R</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={selectAllFiles} disabled={itemCount === 0}>
+                  <ActionIcon.confirm size={16} />
+                  {itemCount > 0 && selectedFiles.size === itemCount ? "Clear selection" : "Select all"}
+                  <DropdownMenuShortcut>⌘A</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="eyebrow">View</DropdownMenuLabel>
+                <DropdownMenuCheckboxItem checked={showHiddenFiles} onCheckedChange={(v) => setShowHiddenFiles(!!v)}>
+                  Show hidden files
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-2xs font-normal leading-relaxed text-muted-foreground">
+                  Paste an image to upload it. Press <kbd className="font-mono">/</kbd> to filter,{" "}
+                  <kbd className="font-mono">Esc</kbd> to clear the selection.
+                </DropdownMenuLabel>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
-      </header>
+      </div>
 
-      {/* Main Content */}
-      <main className="flex-1 container mx-auto px-4 sm:px-6 py-6">
-        <div className="flex flex-col gap-6 lg:gap-8 h-full">
-          {/* Upload Section */}
-          {/* <section className="xl:col-span-1 space-y-4">
-            <header className="flex items-center gap-3 pb-4 border-b border-border">
-              <div className="bg-primary p-2 rounded border border-primary">
-                <Upload className="w-5 h-5 text-primary-foreground" />
-              </div>
-              <div>
-                <h2 className="text-xl font-bold font-mono uppercase tracking-wide text-foreground">
-                  Upload Files
-                </h2>
-                <p className="text-muted-foreground font-mono text-xs">
-                  TRANSFER FILES TO SERVER
-                </p>
-              </div>
-            </header>
-            <Card className="p-4 sm:p-6 bg-card border-2 border-border shadow-medium">
-              <FileUploadModule
-                onUploadSuccess={handleUploadSuccess}
-                currentPath={currentPath}
-              />
-            </Card>
-          </section> */}
-
-          {/* Files Section */}
-          <section className="space-y-4">
-            <header className="flex items-center gap-3 pb-4 border-b border-border">
-              <div className="bg-primary p-2 rounded border border-primary">
-                <Download className="w-5 h-5 text-primary-foreground" />
-              </div>
-              <div>
-                <h2 className="text-xl font-bold font-mono uppercase tracking-wide text-foreground">
-                  Files & Folders
-                </h2>
-                <p className="text-muted-foreground font-mono text-xs">
-                  BROWSE AND MANAGE FILES
-                </p>
-              </div>
-            </header>
-            <Card className="p-4 sm:p-6 bg-card border border-border min-h-[600px]">
-              {isLoading ? (
-                <div className="space-y-4">
-                  {viewMode === "table" ? (
-                    <FileTable
-                      files={[]}
-                      isLoading={true}
-                      onRefresh={() => fetchFiles()}
-                      onNavigate={handleNavigate}
-                      onPreview={handlePreview}
-                      searchTerm={searchTerm}
-                      currentPath={currentPath}
-                      starredFiles={starredFiles}
-                      onToggleStar={toggleStar}
-                    />
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                      {[1, 2, 3, 4, 5, 6].map((i) => (
-                        <div key={i} className="animate-pulse">
-                          <div className="aspect-square bg-muted rounded-lg mb-2" />
-                          <div className="h-4 bg-muted rounded w-3/4 mb-1" />
-                          <div className="h-3 bg-muted rounded w-1/2" />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : filteredFiles.length === 0 ? (
-                <EmptyState
-                  searchTerm={searchTerm}
-                  onUploadClick={() => {
-                    const uploadBtn = document.querySelector(
-                      "[data-upload-trigger]",
-                    ) as HTMLButtonElement;
-                    uploadBtn?.click();
-                  }}
-                />
-              ) : viewMode === "table" ? (
-                <FileTable
-                  files={filteredFiles}
-                  isLoading={false}
-                  onRefresh={() => fetchFiles()}
-                  onNavigate={handleNavigate}
-                  onPreview={handlePreview}
-                  searchTerm={searchTerm}
-                  currentPath={currentPath}
-                  starredFiles={starredFiles}
-                  onToggleStar={toggleStar}
-                  selectedFiles={selectedFiles}
-                  onToggleSelect={toggleFileSelection}
-                  onSelectAll={selectAllFiles}
-                />
-              ) : (
-                <FileGridView
-                  files={filteredFiles}
-                  onNavigate={handleNavigate}
-                  onPreview={handlePreview}
-                  onDownload={downloadFile}
-                  onDelete={deleteFile}
-                  onStar={toggleStar}
-                  starredFiles={starredFiles}
-                  currentPath={currentPath}
-                  onRefresh={() => fetchFiles()}
-                  selectedFiles={selectedFiles}
-                  onToggleSelect={toggleFileSelection}
-                />
-              )}
-            </Card>
-          </section>
+      <main className="flex-1 px-4 py-4 sm:px-6 sm:py-6">
+        {/* List header: count left, filter right */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <p className="eyebrow tabular-nums" aria-live="polite">
+            {isLoading ? "Loading…" : `${itemCount} ${itemCount === 1 ? "item" : "items"}`}
+            {!isLoading && !showHiddenFiles && hiddenCount > 0 && (
+              <span className="normal-case tracking-normal"> · {hiddenCount} hidden</span>
+            )}
+          </p>
+          <div className="relative w-full sm:w-64">
+            <span className="pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2 text-muted-foreground">
+              <ActionIcon.filter size={14} />
+            </span>
+            <Input
+              ref={filterRef}
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  if (searchTerm) setSearchTerm("");
+                  else e.currentTarget.blur();
+                } else if (e.key === "Enter" && visibleFiles.length === 1) {
+                  actions.open(visibleFiles[0]);
+                }
+              }}
+              placeholder="Filter this folder"
+              aria-label="Filter this folder"
+              aria-keyshortcuts="/"
+              className="h-8 pl-8 pr-9 text-sm"
+            />
+            {searchTerm ? (
+              <button
+                type="button"
+                onClick={() => setSearchTerm("")}
+                className="absolute right-1.5 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label="Clear filter"
+              >
+                <X className="size-3.5" strokeWidth={1.75} />
+              </button>
+            ) : (
+              <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-sm border border-border bg-sunken px-1.5 font-mono text-2xs text-muted-foreground">
+                /
+              </kbd>
+            )}
+          </div>
         </div>
+
+        {loadError && !isLoading ? (
+          <div
+            role="alert"
+            className="flex flex-col items-start gap-3 rounded-lg border border-destructive/25 bg-destructive/10 p-4 text-sm text-destructive sm:flex-row sm:items-center"
+          >
+            <StatusIcon.error size={16} className="shrink-0" />
+            <p className="flex-1">{loadError}</p>
+            <Button variant="outline" size="sm" onClick={() => fetchFiles(currentPath)}>
+              <ActionIcon.refresh size={14} />
+              Retry
+            </Button>
+          </div>
+        ) : !isLoading && visibleFiles.length === 0 ? (
+          <EmptyState
+            searchTerm={searchTerm}
+            onClearSearch={() => setSearchTerm("")}
+            onUploadClick={openUpload}
+            hiddenCount={showHiddenFiles ? 0 : hiddenCount}
+            onShowHidden={() => setShowHiddenFiles(true)}
+          />
+        ) : viewMode === "table" ? (
+          <FileTable
+            files={visibleFiles}
+            isLoading={isLoading}
+            currentPath={currentPath}
+            starredFiles={starredFiles}
+            actions={actions}
+            sortField={sortField}
+            sortOrder={sortOrder}
+            onSort={handleSort}
+            selectedFiles={selectedFiles}
+            onToggleSelect={toggleFileSelection}
+            onSelectAll={selectAllFiles}
+          />
+        ) : (
+          <FileGridView
+            files={visibleFiles}
+            isLoading={isLoading}
+            currentPath={currentPath}
+            starredFiles={starredFiles}
+            actions={actions}
+            selectedFiles={selectedFiles}
+            onToggleSelect={toggleFileSelection}
+          />
+        )}
       </main>
 
-      {/* Batch action bar */}
+      {/* Contextual bulk bar: only exists while something is selected */}
       {selectedFiles.size > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-card border-2 border-primary/30 rounded-lg shadow-lg px-4 py-3 flex items-center gap-3 animate-slide-up">
-          <span className="font-mono text-sm font-bold">
-            <CheckSquare className="w-4 h-4 inline mr-1" />
+        <div
+          role="toolbar"
+          aria-label="Selection actions"
+          className="fixed inset-x-0 bottom-4 z-40 mx-auto flex w-fit max-w-[calc(100vw-2rem)] animate-rise-in items-center gap-1 rounded-lg border border-border bg-popover p-1.5 pl-3 text-popover-foreground shadow-float"
+        >
+          <span className="mr-1 whitespace-nowrap font-mono text-xs tabular-nums text-foreground">
             {selectedFiles.size} selected
           </span>
-          <div className="h-6 w-px bg-border" />
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={batchDownload}
-            className="gap-1"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Download</span>
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={batchDelete}
-            className="gap-1 text-destructive hover:text-destructive"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Delete</span>
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={clearSelection}
-            className="gap-1"
-          >
-            <X className="w-3.5 h-3.5" />
+          <span className="mx-1 h-5 w-px bg-border" aria-hidden />
+          <AnimateIcon animateOnHover asChild>
+            <Button variant="ghost" size="sm" onClick={batchDownload} aria-label="Download selected">
+              <ActionIcon.download size={16} />
+              <span className="hidden sm:inline">Download</span>
+            </Button>
+          </AnimateIcon>
+          <AnimateIcon animateOnHover asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setMoveTarget({ names: [...selectedFiles], mode: "move" })}
+              aria-label="Move selected"
+            >
+              <ActionIcon.move size={16} />
+              <span className="hidden sm:inline">Move</span>
+            </Button>
+          </AnimateIcon>
+          <AnimateIcon animateOnHover asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDeleteTarget([...selectedFiles])}
+              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+              aria-label="Delete selected"
+            >
+              <ActionIcon.delete size={16} />
+              <span className="hidden sm:inline">Delete</span>
+            </Button>
+          </AnimateIcon>
+          <span className="mx-1 h-5 w-px bg-border" aria-hidden />
+          <Button variant="ghost" size="icon-sm" onClick={clearSelection} aria-label="Clear selection" title="Clear selection (Esc)">
+            <ActionIcon.close size={16} />
           </Button>
         </div>
       )}
 
-      {/* Drag-drop upload progress */}
-      {dropUploadProgress !== null && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-card border-2 border-border rounded-lg shadow-lg px-6 py-3 flex items-center gap-4 min-w-[280px]">
-          <span className="font-mono text-xs uppercase whitespace-nowrap">
-            Uploading...
-          </span>
-          <Progress value={dropUploadProgress} className="flex-1 h-2" />
-          <span className="font-mono text-xs text-muted-foreground">
-            {dropUploadProgress}%
-          </span>
-        </div>
-      )}
+      {/* ---------------- dialogs & panels ---------------- */}
 
-      {/* File Preview Modal */}
-      {previewFile && (
+      <FileUploadDialog
+        open={uploadOpen}
+        onOpenChange={(open) => {
+          setUploadOpen(open);
+          if (!open) setDroppedFiles(undefined);
+        }}
+        currentPath={currentPath}
+        onUploadComplete={refresh}
+        droppedFiles={droppedFiles}
+      />
+
+      <CreateFolderDialog
+        open={newFolderOpen}
+        onOpenChange={setNewFolderOpen}
+        currentPath={currentPath}
+        onSuccess={refresh}
+        existingNames={existingNames}
+      />
+
+      <CodeEditorDialog
+        open={newFileOpen}
+        onOpenChange={setNewFileOpen}
+        currentPath={currentPath}
+        onSaveSuccess={refresh}
+      />
+
+      <AdvancedSearch
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        currentPath={currentPath}
+        onNavigate={handleNavigate}
+        onPreview={openPreview}
+        initialQuery={searchTerm}
+      />
+
+      <RenameDialog
+        open={!!renameTarget}
+        onOpenChange={(open) => !open && setRenameTarget(null)}
+        fileName={renameTarget?.name ?? ""}
+        isDir={renameTarget?.isDir}
+        currentPath={currentPath}
+        onSuccess={() => {
+          if (renameTarget) {
+            setSelectedFiles((prev) => {
+              const next = new Set(prev);
+              next.delete(renameTarget.name);
+              return next;
+            });
+          }
+          refresh();
+          fetchStarredFiles();
+        }}
+        existingNames={existingNames}
+      />
+
+      <MoveDialog
+        open={!!moveTarget}
+        onOpenChange={(open) => !open && setMoveTarget(null)}
+        fileNames={moveTarget?.names ?? []}
+        mode={moveTarget?.mode ?? "move"}
+        currentPath={currentPath}
+        onSuccess={() => {
+          if (moveTarget?.mode === "move") clearSelection();
+          refresh();
+        }}
+      />
+
+      <ShareLinkDialog
+        open={!!shareTarget}
+        onOpenChange={(open) => !open && setShareTarget(null)}
+        fileName={shareTarget?.name ?? ""}
+        currentPath={currentPath}
+        isDir={shareTarget?.isDir ?? false}
+      />
+
+      <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteSubject}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget && deleteTarget.length > 1 ? "They" : "It"} will be moved to the trash. Folders are moved
+              with everything inside them.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteTarget && deleteTarget.length > 1 && (
+            <ul className="scrollbar-thin max-h-32 overflow-y-auto rounded-md border border-border bg-sunken px-3 py-2 text-sm text-muted-foreground">
+              {deleteTarget.map((n) => (
+                <li key={n} className="truncate">
+                  {n}
+                </li>
+              ))}
+            </ul>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className={buttonVariants({ variant: "destructive" })}
+              onClick={() => {
+                const names = deleteTarget ?? [];
+                setDeleteTarget(null);
+                void deleteEntries(names);
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {preview && (
         <FilePreview
-          fileName={previewFile}
-          isOpen={!!previewFile}
-          onClose={() => setPreviewFile(null)}
-          currentPath={currentPath}
+          fileName={preview.name}
+          isOpen={previewOpen}
+          onClose={() => setPreviewOpen(false)}
+          currentPath={preview.dir}
         />
       )}
 

@@ -1,9 +1,8 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
-import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
@@ -13,53 +12,44 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/hooks/use-toast";
-import { Copy, Check, AlertTriangle } from "lucide-react";
+import { ActionIcon } from "@/components/icons/actions";
+import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
+import { WarningCallout } from "@/components/management/ManagementKit";
+import { cn } from "@/lib/utils";
 
-const ALL_EVENT_TYPES = [
-  { value: "beamdrop.object.*", label: "All Object Events", group: "Objects" },
+const EVENT_GROUPS: { group: string; prefix: string; events: { value: string; label: string }[] }[] = [
   {
-    value: "beamdrop.object.created",
-    label: "Object Created",
     group: "Objects",
+    prefix: "beamdrop.object",
+    events: [
+      { value: "beamdrop.object.created", label: "Created" },
+      { value: "beamdrop.object.updated", label: "Updated" },
+      { value: "beamdrop.object.deleted", label: "Deleted" },
+    ],
   },
   {
-    value: "beamdrop.object.updated",
-    label: "Object Updated",
-    group: "Objects",
-  },
-  {
-    value: "beamdrop.object.deleted",
-    label: "Object Deleted",
-    group: "Objects",
-  },
-  { value: "beamdrop.bucket.*", label: "All Bucket Events", group: "Buckets" },
-  {
-    value: "beamdrop.bucket.created",
-    label: "Bucket Created",
     group: "Buckets",
+    prefix: "beamdrop.bucket",
+    events: [
+      { value: "beamdrop.bucket.created", label: "Created" },
+      { value: "beamdrop.bucket.deleted", label: "Deleted" },
+    ],
   },
   {
-    value: "beamdrop.bucket.deleted",
-    label: "Bucket Deleted",
-    group: "Buckets",
+    group: "Share links",
+    prefix: "beamdrop.share",
+    events: [
+      { value: "beamdrop.share.created", label: "Created" },
+      { value: "beamdrop.share.deleted", label: "Deleted" },
+    ],
   },
-  { value: "beamdrop.share.*", label: "All Share Events", group: "Shares" },
-  { value: "beamdrop.share.created", label: "Share Created", group: "Shares" },
-  { value: "beamdrop.share.deleted", label: "Share Deleted", group: "Shares" },
   {
-    value: "beamdrop.presign.*",
-    label: "All Presign Events",
     group: "Presigned URLs",
-  },
-  {
-    value: "beamdrop.presign.created",
-    label: "Presign Created",
-    group: "Presigned URLs",
-  },
-  {
-    value: "beamdrop.presign.deleted",
-    label: "Presign Deleted",
-    group: "Presigned URLs",
+    prefix: "beamdrop.presign",
+    events: [
+      { value: "beamdrop.presign.created", label: "Created" },
+      { value: "beamdrop.presign.deleted", label: "Deleted" },
+    ],
   },
 ];
 
@@ -69,68 +59,104 @@ interface CreateWebhookDialogProps {
   onSuccess: () => void;
 }
 
-export function CreateWebhookDialog({
-  open,
-  onOpenChange,
-  onSuccess,
-}: CreateWebhookDialogProps) {
+function EventChip({
+  pressed,
+  disabled,
+  onClick,
+  children,
+  title,
+}: {
+  pressed: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      className={cn(
+        "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card",
+        "disabled:cursor-not-allowed disabled:opacity-50",
+        pressed
+          ? "border-primary/40 bg-primary-soft text-primary"
+          : "border-border-strong bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+function isValidUrl(value: string) {
+  try {
+    const u = new URL(value);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function CreateWebhookDialog({ open, onOpenChange, onSuccess }: CreateWebhookDialogProps) {
+  const uid = useId();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [bucketScope, setBucketScope] = useState("");
   const [selectedEvents, setSelectedEvents] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
-  const [copiedSecret, setCopiedSecret] = useState(false);
 
-  const toggleEvent = (event: string) => {
+  const urlValid = isValidUrl(url.trim());
+  const canSubmit = urlValid && selectedEvents.length > 0 && !isSubmitting;
+
+  const toggleEvent = (event: string) =>
+    setSelectedEvents((prev) => (prev.includes(event) ? prev.filter((e) => e !== event) : [...prev, event]));
+
+  const toggleWildcard = (prefix: string) => {
+    const wildcard = `${prefix}.*`;
     setSelectedEvents((prev) =>
-      prev.includes(event) ? prev.filter((e) => e !== event) : [...prev, event],
+      prev.includes(wildcard)
+        ? prev.filter((e) => e !== wildcard)
+        : // The wildcard subsumes the group's specific events.
+          [...prev.filter((e) => !e.startsWith(`${prefix}.`)), wildcard],
     );
   };
 
   const handleCreate = async () => {
-    if (!url) {
-      toast({
-        title: "Error",
-        description: "URL is required",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (selectedEvents.length === 0) {
-      toast({
-        title: "Error",
-        description: "Select at least one event type",
-        variant: "destructive",
-      });
-      return;
-    }
-
+    if (!canSubmit) return;
     setIsSubmitting(true);
     try {
       const res = await fetch("/api/webhooks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name || "webhook",
-          url,
+          name: name.trim() || "webhook",
+          url: url.trim(),
           event_types: selectedEvents,
-          bucket_scope: bucketScope || undefined,
+          bucket_scope: bucketScope.trim() || undefined,
         }),
       });
-
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error?.message || "Failed to create webhook");
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error?.message || "Couldn't create webhook");
       }
-
       const data = await res.json();
-      setCreatedSecret(data.secret);
-      toast({ title: "Created", description: "Webhook created successfully" });
-    } catch (error: any) {
+      onSuccess();
+      if (data.secret) {
+        setCreatedSecret(data.secret);
+      } else {
+        toast({ title: "Webhook added" });
+        handleOpenChange(false);
+      }
+    } catch (error) {
       toast({
-        title: "Error",
-        description: error.message,
+        title: "Couldn't create webhook",
+        description: error instanceof Error ? error.message : "Try again.",
         variant: "destructive",
       });
     } finally {
@@ -138,188 +164,166 @@ export function CreateWebhookDialog({
     }
   };
 
-  const handleClose = () => {
+  const reset = () => {
     setName("");
     setUrl("");
     setBucketScope("");
     setSelectedEvents([]);
     setCreatedSecret(null);
-    setCopiedSecret(false);
-    onOpenChange(false);
-    if (createdSecret) onSuccess();
   };
 
-  const handleCopySecret = async () => {
-    if (!createdSecret) return;
-    await navigator.clipboard.writeText(createdSecret);
-    setCopiedSecret(true);
-    setTimeout(() => setCopiedSecret(false), 2000);
-  };
-
-  if (createdSecret) {
-    return (
-      <Dialog open={open} onOpenChange={handleClose}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="font-mono uppercase">
-              Webhook Created
-            </DialogTitle>
-            <DialogDescription>
-              Save the signing secret below. It will not be shown again.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/30">
-              <AlertTriangle className="w-4 h-4 text-yellow-500 shrink-0" />
-              <p className="text-sm text-yellow-600 dark:text-yellow-400">
-                Copy this secret now — you won't be able to see it again.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <code className="flex-1 text-xs bg-muted px-3 py-2 rounded font-mono break-all">
-                {createdSecret}
-              </code>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="shrink-0"
-                onClick={handleCopySecret}
-              >
-                {copiedSecret ? (
-                  <Check className="w-4 h-4 text-green-500" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-              </Button>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              onClick={handleClose}
-              className="font-mono uppercase text-xs"
-            >
-              Done
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    );
+  function handleOpenChange(next: boolean) {
+    if (!next) reset();
+    onOpenChange(next);
   }
 
+  const guardSecret = (e: Event) => {
+    if (createdSecret) e.preventDefault();
+  };
+
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="font-mono uppercase">
-            Create Webhook
-          </DialogTitle>
-          <DialogDescription>
-            Configure a new webhook endpoint to receive event notifications.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4 py-4">
-          <div className="space-y-2">
-            <Label htmlFor="wh-name" className="font-mono text-xs uppercase">
-              Name
-            </Label>
-            <Input
-              id="wh-name"
-              placeholder="my-webhook"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="font-mono"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="wh-url" className="font-mono text-xs uppercase">
-              Target URL *
-            </Label>
-            <Input
-              id="wh-url"
-              placeholder="https://example.com/webhook"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              className="font-mono"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="wh-scope" className="font-mono text-xs uppercase">
-              Bucket Scope (optional)
-            </Label>
-            <Input
-              id="wh-scope"
-              placeholder="Leave empty for all buckets"
-              value={bucketScope}
-              onChange={(e) => setBucketScope(e.target.value)}
-              className="font-mono"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label className="font-mono text-xs uppercase">Event Types *</Label>
-            <div className="space-y-3 max-h-60 overflow-y-auto p-1">
-              {["Objects", "Buckets", "Shares", "Presigned URLs"].map(
-                (group) => (
-                  <div key={group}>
-                    <p className="text-xs font-mono text-muted-foreground mb-1.5">
-                      {group}
-                    </p>
-                    <div className="grid grid-cols-1 gap-1">
-                      {ALL_EVENT_TYPES.filter((e) => e.group === group).map(
-                        (evt) => (
-                          <label
-                            key={evt.value}
-                            className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted/50 cursor-pointer"
-                          >
-                            <Switch
-                              checked={selectedEvents.includes(evt.value)}
-                              onCheckedChange={() => toggleEvent(evt.value)}
-                              className="scale-75"
-                            />
-                            <span className="text-sm font-mono">
-                              {evt.label}
-                            </span>
-                            <code className="text-xs text-muted-foreground ml-auto hidden sm:block">
-                              {evt.value}
-                            </code>
-                          </label>
-                        ),
-                      )}
-                    </div>
-                  </div>
-                ),
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-lg"
+        onInteractOutside={guardSecret}
+        onEscapeKeyDown={guardSecret}
+      >
+        {createdSecret ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Webhook added</DialogTitle>
+              <DialogDescription>
+                Use this secret to verify the signature on each delivery.
+              </DialogDescription>
+            </DialogHeader>
+            <WarningCallout title="This secret is shown only once">
+              Copy it now. If you lose it, rotate the secret from the webhook's details.
+            </WarningCallout>
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium text-foreground">Signing secret</p>
+              <div className="flex items-center gap-2">
+                <code className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-xs">
+                  {createdSecret}
+                </code>
+                <CopyConfirmButton value={createdSecret} label="Copy secret" iconOnly size="icon" />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button onClick={() => handleOpenChange(false)}>I've saved the secret</Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <form
+            className="grid gap-5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreate();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Add webhook</DialogTitle>
+              <DialogDescription>Beamdrop will POST a signed JSON event to this URL.</DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={`${uid}-url`}>Endpoint URL</Label>
+              <Input
+                id={`${uid}-url`}
+                type="url"
+                inputMode="url"
+                placeholder="https://example.com/hooks/beamdrop"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                aria-invalid={url.trim() !== "" && !urlValid}
+                className="font-mono"
+                autoFocus
+                required
+              />
+              {url.trim() !== "" && !urlValid && (
+                <p className="text-xs text-destructive">Enter a full http:// or https:// URL.</p>
               )}
             </div>
-            {selectedEvents.length > 0 && (
-              <div className="flex flex-wrap gap-1 mt-2">
-                {selectedEvents.map((e) => (
-                  <Badge
-                    key={e}
-                    variant="secondary"
-                    className="font-mono text-xs"
-                  >
-                    {e}
-                  </Badge>
-                ))}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={`${uid}-name`}>
+                  Name <span className="font-normal text-muted-foreground">(optional)</span>
+                </Label>
+                <Input
+                  id={`${uid}-name`}
+                  placeholder="webhook"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  autoComplete="off"
+                />
               </div>
-            )}
-          </div>
-        </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={handleClose}
-            className="font-mono uppercase text-xs"
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={handleCreate}
-            disabled={isSubmitting || !url || selectedEvents.length === 0}
-            className="font-mono uppercase text-xs"
-          >
-            {isSubmitting ? "Creating..." : "Create Webhook"}
-          </Button>
-        </DialogFooter>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${uid}-scope`}>
+                  Bucket scope <span className="font-normal text-muted-foreground">(optional)</span>
+                </Label>
+                <Input
+                  id={`${uid}-scope`}
+                  placeholder="All buckets"
+                  value={bucketScope}
+                  onChange={(e) => setBucketScope(e.target.value)}
+                  autoComplete="off"
+                  className="font-mono"
+                />
+              </div>
+            </div>
+
+            <fieldset className="space-y-3">
+              <legend className="mb-2 text-sm font-medium text-foreground">
+                Events{" "}
+                {selectedEvents.length > 0 && (
+                  <span className="font-mono text-xs font-normal text-muted-foreground">
+                    {selectedEvents.length} selected
+                  </span>
+                )}
+              </legend>
+              {EVENT_GROUPS.map(({ group, prefix, events }) => {
+                const all = selectedEvents.includes(`${prefix}.*`);
+                return (
+                  <div key={group} className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+                    <p className="eyebrow w-28 shrink-0">{group}</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      <EventChip pressed={all} onClick={() => toggleWildcard(prefix)} title={`${prefix}.*`}>
+                        All
+                      </EventChip>
+                      {events.map((evt) => (
+                        <EventChip
+                          key={evt.value}
+                          pressed={all || selectedEvents.includes(evt.value)}
+                          disabled={all}
+                          onClick={() => toggleEvent(evt.value)}
+                          title={evt.value}
+                        >
+                          {evt.label}
+                        </EventChip>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </fieldset>
+
+            <p className="text-xs text-muted-foreground">
+              A signing secret is generated for you and shown once after the webhook is added.
+            </p>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
+                Cancel
+              </Button>
+              <AnimateIcon animateOnHover asChild>
+                <Button type="submit" disabled={!canSubmit}>
+                  <ActionIcon.create size={16} />
+                  {isSubmitting ? "Adding…" : "Add webhook"}
+                </Button>
+              </AnimateIcon>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );

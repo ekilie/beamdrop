@@ -1,6 +1,5 @@
-import React, { useState, useMemo } from "react";
-import { Button } from "@/components/ui/button";
-
+import React from "react";
+import { ArrowDown, ArrowUp, Folder } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -10,647 +9,313 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ActionIcon } from "@/components/icons/actions";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Download,
-  RefreshCw,
-  MoreHorizontal,
-  Eye,
-  Trash2,
-  Star,
-  ArrowUpDown,
-  FolderOpen,
-  ChevronUp,
-  ChevronDown,
-  Edit,
-  Copy,
-  Move,
-  Share2,
-} from "lucide-react";
-import { toast } from "@/hooks/use-toast";
-import { getFileIcon } from "@/lib/utils";
-import { cn } from "@/lib/utils";
-import { useSettings } from "@/context/settings";
-import { RenameDialog } from "./RenameDialog";
-import { MoveDialog } from "./MoveDialog";
-import { ShareLinkDialog } from "./ShareLinkDialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+  FileActionsMenu,
+  InlineAction,
+  REVEAL_ON_HOVER,
+  type FileActions,
+  type FileItem,
+} from "@/components/FileActionsMenu";
+import { cn, formatModTime, getFileIcon, getFileTone, FOLDER_TONE } from "@/lib/utils";
+import { joinPath } from "@/lib/filePath";
 
-interface FileItem {
-  name: string;
-  size: string;
-  modTime: string;
-  isDir: boolean;
-  path?: string;
-  isStarred?: boolean;
-}
+export type SortField = "name" | "size" | "modTime";
+export type SortOrder = "asc" | "desc";
 
 interface FileTableProps {
+  /** Already filtered and sorted (folders first) by the page. */
   files: FileItem[];
   isLoading: boolean;
-  onRefresh: () => void;
-  onNavigate: (path: string) => void;
-  onPreview: (fileName: string) => void;
-  searchTerm?: string;
   currentPath?: string;
   starredFiles: Set<string>;
-  onToggleStar: (fileName: string, event: React.MouseEvent) => Promise<void>;
-  selectedFiles?: Set<string>;
-  onToggleSelect?: (fileName: string) => void;
-  onSelectAll?: () => void;
+  actions: FileActions;
+  sortField: SortField;
+  sortOrder: SortOrder;
+  onSort: (field: SortField) => void;
+  selectedFiles: Set<string>;
+  onToggleSelect: (fileName: string, range?: boolean) => void;
+  onSelectAll: () => void;
 }
 
-type SortField = "name" | "size" | "modTime";
-type SortOrder = "asc" | "desc";
+const CHECKBOX_CLASS =
+  "size-4 cursor-pointer rounded-sm border-border-strong accent-primary align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/** Selection checkbox: hidden until the row is hovered/focused, unless something is selected. */
+function SelectBox({
+  checked,
+  visible,
+  label,
+  onToggle,
+  indeterminate,
+  revealClass = REVEAL_ON_HOVER,
+}: {
+  checked: boolean;
+  visible: boolean;
+  label: string;
+  /** `shift` is true for shift-click (range select). */
+  onToggle: (shift: boolean) => void;
+  indeterminate?: boolean;
+  revealClass?: string;
+}) {
+  return (
+    <input
+      type="checkbox"
+      checked={checked}
+      ref={(el) => {
+        if (el) el.indeterminate = !!indeterminate;
+      }}
+      onChange={() => undefined}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle(e.shiftKey);
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      aria-label={label}
+      className={cn(CHECKBOX_CLASS, !(visible || checked) && revealClass)}
+    />
+  );
+}
+
+function SortHead({
+  field,
+  label,
+  sortField,
+  sortOrder,
+  onSort,
+  className,
+}: {
+  field: SortField;
+  label: string;
+  sortField: SortField;
+  sortOrder: SortOrder;
+  onSort: (field: SortField) => void;
+  className?: string;
+}) {
+  const active = sortField === field;
+  const Arrow = sortOrder === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <TableHead
+      className={className}
+      aria-sort={active ? (sortOrder === "asc" ? "ascending" : "descending") : "none"}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(field)}
+        className={cn(
+          "group/sort -mx-1 inline-flex h-7 items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          active && "text-foreground",
+        )}
+      >
+        {label}
+        <Arrow
+          className={cn(
+            "size-3 transition-opacity",
+            active ? "opacity-100" : "opacity-0 group-hover/sort:opacity-60",
+          )}
+          strokeWidth={2}
+          aria-hidden
+        />
+      </button>
+    </TableHead>
+  );
+}
 
 const FileTable: React.FC<FileTableProps> = ({
   files,
   isLoading,
-  onRefresh,
-  onNavigate,
-  onPreview,
-  searchTerm,
   currentPath = ".",
   starredFiles,
-  onToggleStar,
+  actions,
+  sortField,
+  sortOrder,
+  onSort,
   selectedFiles,
   onToggleSelect,
   onSelectAll,
 }) => {
-  const [sortField, setSortField] = useState<SortField>("name");
-  const [sortOrder, setSortOrder] = useState<SortOrder>("asc");
-  const { showHiddenFiles } = useSettings();
-  const [renameDialog, setRenameDialog] = useState<{
-    open: boolean;
-    fileName: string;
-  }>({
-    open: false,
-    fileName: "",
-  });
-  const [moveDialog, setMoveDialog] = useState<{
-    open: boolean;
-    fileName: string;
-    mode: "move" | "copy";
-  }>({
-    open: false,
-    fileName: "",
-    mode: "move",
-  });
-  const [shareDialog, setShareDialog] = useState<{
-    open: boolean;
-    fileName: string;
-    isDir: boolean;
-  }>({
-    open: false,
-    fileName: "",
-    isDir: false,
-  });
-  const [deleteConfirm, setDeleteConfirm] = useState<{
-    open: boolean;
-    fileName: string;
-  }>({
-    open: false,
-    fileName: "",
-  });
+  const selecting = selectedFiles.size > 0;
+  const allSelected = files.length > 0 && files.every((f) => selectedFiles.has(f.name));
 
-  if (!showHiddenFiles) {
-    files = files.filter((file) => !file.name.startsWith("."));
-  }
-  const sortedFiles = useMemo(() => {
-    return [...files].sort((a, b) => {
-      let comparison = 0;
-
-      // Always show directories first
-      if (a.isDir && !b.isDir) return -1;
-      if (!a.isDir && b.isDir) return 1;
-
-      switch (sortField) {
-        case "name":
-          comparison = a.name.localeCompare(b.name);
-          break;
-        case "size": {
-          const parseSize = (s: string) => {
-            if (a.isDir || b.isDir) return 0; // Directories don't have meaningful size comparison
-            const [num, unit] = s.split(" ");
-            const n = parseFloat(num);
-            if (unit === "KB") return n * 1024;
-            if (unit === "MB") return n * 1024 * 1024;
-            if (unit === "GB") return n * 1024 * 1024 * 1024;
-            return n;
-          };
-          comparison = parseSize(a.size) - parseSize(b.size);
-          break;
-        }
-        case "modTime":
-          comparison =
-            new Date(a.modTime).getTime() - new Date(b.modTime).getTime();
-          break;
+  const onRowKeyDown = (file: FileItem) => (e: React.KeyboardEvent<HTMLTableRowElement>) => {
+    if (e.target !== e.currentTarget) return;
+    switch (e.key) {
+      case "Enter":
+        e.preventDefault();
+        actions.open(file);
+        break;
+      case " ":
+        e.preventDefault();
+        onToggleSelect(file.name, e.shiftKey);
+        break;
+      case "Delete":
+      case "Backspace":
+        e.preventDefault();
+        actions.requestDelete(file);
+        break;
+      case "ArrowDown":
+      case "ArrowUp": {
+        e.preventDefault();
+        const sibling =
+          e.key === "ArrowDown"
+            ? e.currentTarget.nextElementSibling
+            : e.currentTarget.previousElementSibling;
+        (sibling as HTMLElement | null)?.focus();
+        break;
       }
-
-      return sortOrder === "asc" ? comparison : -comparison;
-    });
-  }, [files, sortField, sortOrder]);
-
-  const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      setSortOrder(sortOrder === "asc" ? "desc" : "asc");
-    } else {
-      setSortField(field);
-      setSortOrder("asc");
     }
   };
-
-  const handleFileClick = (file: FileItem) => {
-    if (file.isDir) {
-      const newPath =
-        currentPath === "." ? file.name : `${currentPath}/${file.name}`;
-      onNavigate(newPath);
-    } else {
-      onPreview(file.name);
-    }
-  };
-
-  const downloadFile = async (fileName: string, event: React.MouseEvent) => {
-    event.stopPropagation();
-    try {
-      const link = document.createElement("a");
-      const filePath =
-        currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-      link.href = `/download?file=${encodeURIComponent(filePath)}`;
-      link.download = fileName;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      toast({
-        title: "Download Started",
-        description: `${fileName} download initiated.`,
-      });
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to download file",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const deleteFile = async (fileName: string, event: React.MouseEvent) => {
-    event.stopPropagation();
-    try {
-      const filePath =
-        currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-      const response = await fetch("/trash", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ sourcePath: filePath }),
-      });
-
-      if (response.ok) {
-        onRefresh();
-        toast({
-          title: "Moved to Trash",
-          description: `${fileName} has been moved to trash.`,
-        });
-      } else {
-        const error = await response.json();
-        toast({
-          title: "Error",
-          description: error.error || "Failed to move file to trash",
-          variant: "destructive",
-        });
-      }
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to move file to trash",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const downloadFolderAsZip = async (
-    folderName: string,
-    event: React.MouseEvent,
-  ) => {
-    event.stopPropagation();
-    try {
-      const link = document.createElement("a");
-      const folderPath =
-        currentPath === "." ? folderName : `${currentPath}/${folderName}`;
-      link.href = `/download?file=${encodeURIComponent(folderPath)}`;
-      link.download = `${folderName}.zip`;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      toast({
-        title: "Download Started",
-        description: `${folderName}.zip download initiated.`,
-      });
-    } catch {
-      toast({
-        title: "Error",
-        description: "Failed to download folder as ZIP",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const getSortIcon = (field: SortField) => {
-    if (sortField !== field) {
-      return <ArrowUpDown className="w-3 h-3 text-muted-foreground" />;
-    }
-    return sortOrder === "asc" ? (
-      <ChevronUp className="w-3 h-3 text-primary" />
-    ) : (
-      <ChevronDown className="w-3 h-3 text-primary" />
-    );
-  };
-
-  if (isLoading) {
-    return (
-      <div className="space-y-4 animate-fade-in">
-        <div className="flex items-center justify-between">
-          <Skeleton className="h-6 w-48" />
-          <Skeleton className="h-8 w-24" />
-        </div>
-        <div className="border border-border rounded-lg hover-lift">
-          <Table>
-            <TableHeader>
-              <TableRow className="border-b border-border">
-                <TableHead className="w-[50%]">Name</TableHead>
-                <TableHead className="w-[20%]">Size</TableHead>
-                <TableHead className="w-[25%]">Modified</TableHead>
-                <TableHead className="w-[5%]"></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {[1, 2, 3, 4, 5].map((i) => (
-                <TableRow key={i}>
-                  <TableCell>
-                    <div className="flex items-center gap-3">
-                      <Skeleton className="h-6 w-6 animate-pulse" />
-                      <Skeleton className="h-4 w-32 animate-pulse" />
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Skeleton className="h-4 w-16 animate-pulse" />
-                  </TableCell>
-                  <TableCell>
-                    <Skeleton className="h-4 w-24 animate-pulse" />
-                  </TableCell>
-                  <TableCell>
-                    <Skeleton className="h-8 w-8 animate-pulse" />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <>
-      <div className="space-y-4 animate-fade-in">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="font-mono text-sm font-bold uppercase tracking-wide text-foreground">
-            {sortedFiles.length} ITEM{sortedFiles.length !== 1 ? "S" : ""}
-            {searchTerm && (
-              <span className="text-muted-foreground ml-2">
-                matching "{searchTerm}"
-              </span>
-            )}
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onRefresh}
-            className="gap-2 hover-lift transition-smooth"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span className="font-mono text-xs font-bold uppercase tracking-wide">
-              REFRESH
-            </span>
-          </Button>
-        </div>
-
-        {/* Table */}
-        <div className="border-t border-b border-border hover-lift transition-smooth rounded-lg overflow-x-auto shadow-sm">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent border-b border-border">
-                {onToggleSelect && (
-                  <TableHead className="w-[40px]">
-                    <input
-                      type="checkbox"
-                      checked={
-                        selectedFiles
-                          ? selectedFiles.size === sortedFiles.length &&
-                            sortedFiles.length > 0
-                          : false
-                      }
-                      onChange={() => onSelectAll?.()}
-                      className="rounded border-border accent-primary cursor-pointer"
-                      aria-label="Select all files"
-                    />
-                  </TableHead>
-                )}
-                <TableHead
-                  className="cursor-pointer select-none font-mono font-bold uppercase tracking-wide"
-                  onClick={() => handleSort("name")}
-                >
-                  <div className="flex items-center gap-2">
-                    Name
-                    {getSortIcon("name")}
-                  </div>
-                </TableHead>
-                <TableHead
-                  className="cursor-pointer select-none font-mono font-bold uppercase tracking-wide hidden md:table-cell"
-                  onClick={() => handleSort("size")}
-                >
-                  <div className="flex items-center gap-2">
-                    Size
-                    {getSortIcon("size")}
-                  </div>
-                </TableHead>
-                <TableHead
-                  className="cursor-pointer select-none font-mono font-bold uppercase tracking-wide hidden lg:table-cell"
-                  onClick={() => handleSort("modTime")}
-                >
-                  <div className="flex items-center gap-2">
-                    Modified
-                    {getSortIcon("modTime")}
-                  </div>
-                </TableHead>
-                <TableHead className="w-[80px]"></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {sortedFiles.map((file) => {
-                // Use isStarred from backend response, fallback to Set lookup for backwards compatibility
-                const filePath =
-                  file.path ||
-                  (currentPath === "."
-                    ? file.name
-                    : `${currentPath}/${file.name}`);
+    <div className="group/table overflow-hidden rounded-lg border border-border bg-card">
+      <Table>
+        <TableHeader>
+          <TableRow className="bg-sunken/40">
+            <TableHead className="w-10 pl-4 pr-0">
+              {!isLoading && files.length > 0 && (
+                <SelectBox
+                  checked={allSelected}
+                  indeterminate={selecting && !allSelected}
+                  visible={selecting}
+                  label={allSelected ? "Clear selection" : "Select all"}
+                  onToggle={() => onSelectAll()}
+                  revealClass="opacity-0 transition-opacity group-hover/table:opacity-100 focus-visible:opacity-100 touch-visible"
+                />
+              )}
+            </TableHead>
+            <SortHead field="name" label="Name" sortField={sortField} sortOrder={sortOrder} onSort={onSort} />
+            <SortHead
+              field="size"
+              label="Size"
+              sortField={sortField}
+              sortOrder={sortOrder}
+              onSort={onSort}
+              className="hidden w-28 md:table-cell"
+            />
+            <SortHead
+              field="modTime"
+              label="Modified"
+              sortField={sortField}
+              sortOrder={sortOrder}
+              onSort={onSort}
+              className="hidden w-44 lg:table-cell"
+            />
+            <TableHead className="w-32">
+              <span className="sr-only">Actions</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {isLoading
+            ? Array.from({ length: 6 }, (_, i) => (
+                <TableRow key={i} className="hover:bg-transparent">
+                  <TableCell className="pl-4 pr-0" />
+                  <TableCell>
+                    <div className="flex items-center gap-3">
+                      <Skeleton className="size-8 rounded-md" />
+                      <Skeleton className="h-3.5" style={{ width: `${40 + ((i * 37) % 40)}%` }} />
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden md:table-cell">
+                    <Skeleton className="h-3 w-14" />
+                  </TableCell>
+                  <TableCell className="hidden lg:table-cell">
+                    <Skeleton className="h-3 w-24" />
+                  </TableCell>
+                  <TableCell />
+                </TableRow>
+              ))
+            : files.map((file) => {
+                const filePath = file.path || joinPath(currentPath, file.name);
                 const isStarred = file.isStarred ?? starredFiles.has(filePath);
+                const isSelected = selectedFiles.has(file.name);
+                const tone = file.isDir ? FOLDER_TONE : getFileTone(file.name);
                 return (
                   <TableRow
-                    key={`${file.name}-${file.modTime}`}
-                    className={cn(
-                      "cursor-pointer border-b border-border hover:bg-muted/50 transition-all group hover:shadow-sm",
-                      selectedFiles?.has(file.name) && "bg-primary/5",
-                    )}
-                    onClick={() => handleFileClick(file)}
+                    key={file.name}
+                    tabIndex={0}
+                    data-state={isSelected ? "selected" : undefined}
+                    aria-selected={isSelected}
+                    className="group cursor-pointer focus-visible:bg-accent/60 focus-visible:outline-none"
+                    onClick={(e) => {
+                      if (selecting && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+                        onToggleSelect(file.name, e.shiftKey);
+                        return;
+                      }
+                      actions.open(file);
+                    }}
+                    onKeyDown={onRowKeyDown(file)}
                   >
-                    {onToggleSelect && (
-                      <TableCell onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={selectedFiles?.has(file.name) ?? false}
-                          onChange={() => onToggleSelect(file.name)}
-                          className="rounded border-border accent-primary cursor-pointer"
-                          aria-label={`Select ${file.name}`}
-                        />
-                      </TableCell>
-                    )}
-                    <TableCell className="font-medium">
-                      <div className="flex items-center gap-3">
-                        <div className="flex-shrink-0">
+                    <TableCell className="pl-4 pr-0" onClick={(e) => e.stopPropagation()}>
+                      <SelectBox
+                        checked={isSelected}
+                        visible={selecting}
+                        label={`Select ${file.name}`}
+                        onToggle={(shift) => onToggleSelect(file.name, shift)}
+                      />
+                    </TableCell>
+                    <TableCell className="max-w-0">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className={cn("grid size-8 shrink-0 place-items-center rounded-md", tone.tile)}>
                           {file.isDir ? (
-                            <FolderOpen className="w-5 h-5 text-primary" />
+                            <Folder className="size-4" strokeWidth={1.75} aria-hidden />
                           ) : (
-                            <div className="text-muted-foreground">
-                              {getFileIcon(file.name, "w-5 h-5")}
-                            </div>
+                            getFileIcon(file.name, "size-4 text-current")
                           )}
-                        </div>
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <span className="font-mono truncate">
-                            {file.name}
-                          </span>
-                          {isStarred && (
-                            <Star className="w-4 h-4 text-primary fill-primary flex-shrink-0" />
-                          )}
-                        </div>
+                        </span>
+                        <span className="truncate text-sm text-foreground" title={file.name}>
+                          {file.name}
+                        </span>
+                        {isStarred && (
+                          <ActionIcon.star
+                            size={14}
+                            className="shrink-0 fill-current text-primary"
+                            aria-label="Starred"
+                          />
+                        )}
                       </div>
+                      {/* Size/date collapse under the name on narrow screens */}
+                      <p className="mt-0.5 truncate pl-11 text-xs tabular-nums text-muted-foreground md:hidden">
+                        {file.isDir ? "Folder" : file.size} · {formatModTime(file.modTime)}
+                      </p>
                     </TableCell>
-                    <TableCell className="font-mono text-sm text-muted-foreground hidden md:table-cell">
-                      {file.size}
+                    <TableCell className="hidden font-mono text-xs tabular-nums text-muted-foreground md:table-cell">
+                      {file.isDir ? "—" : file.size}
                     </TableCell>
-                    <TableCell className="font-mono text-sm text-muted-foreground hidden lg:table-cell">
-                      {file.modTime}
+                    <TableCell
+                      className="hidden whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground lg:table-cell"
+                      title={file.modTime}
+                    >
+                      {formatModTime(file.modTime)}
                     </TableCell>
-                    <TableCell onClick={(e) => e.stopPropagation()}>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
-                          >
-                            <MoreHorizontal className="w-4 h-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (file.isDir) {
-                                const newPath =
-                                  currentPath === "."
-                                    ? file.name
-                                    : `${currentPath}/${file.name}`;
-                                onNavigate(newPath);
-                              } else {
-                                onPreview(file.name);
-                              }
-                            }}
-                          >
-                            <Eye className="w-4 h-4 mr-2" />
-                            {file.isDir ? "Open" : "Preview"}
-                          </DropdownMenuItem>
-                          {!file.isDir && (
-                            <DropdownMenuItem
-                              onClick={(e) => downloadFile(file.name, e)}
-                            >
-                              <Download className="w-4 h-4 mr-2" />
-                              Download
-                            </DropdownMenuItem>
-                          )}
-                          {file.isDir && (
-                            <DropdownMenuItem
-                              onClick={(e) => downloadFolderAsZip(file.name, e)}
-                            >
-                              <Download className="w-4 h-4 mr-2" />
-                              Download as ZIP
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuItem
-                            onClick={(e) => onToggleStar(file.name, e)}
-                          >
-                            <Star
-                              className={cn(
-                                "w-4 h-4 mr-2",
-                                isStarred && "fill-primary",
-                              )}
-                            />
-                            {isStarred ? "Unstar" : "Star"}
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setShareDialog({
-                                open: true,
-                                fileName: file.name,
-                                isDir: file.isDir,
-                              });
-                            }}
-                          >
-                            <Share2 className="w-4 h-4 mr-2" />
-                            Share Link
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setRenameDialog({
-                                open: true,
-                                fileName: file.name,
-                              });
-                            }}
-                          >
-                            <Edit className="w-4 h-4 mr-2" />
-                            Rename
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMoveDialog({
-                                open: true,
-                                fileName: file.name,
-                                mode: "move",
-                              });
-                            }}
-                          >
-                            <Move className="w-4 h-4 mr-2" />
-                            Move
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMoveDialog({
-                                open: true,
-                                fileName: file.name,
-                                mode: "copy",
-                              });
-                            }}
-                          >
-                            <Copy className="w-4 h-4 mr-2" />
-                            Copy
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeleteConfirm({
-                                open: true,
-                                fileName: file.name,
-                              });
-                            }}
-                            className="text-destructive focus:text-destructive"
-                          >
-                            <Trash2 className="w-4 h-4 mr-2" />
-                            Delete
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                    <TableCell className="py-1 pr-2" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center justify-end gap-0.5">
+                        <div className={cn("hidden items-center gap-0.5 sm:flex", REVEAL_ON_HOVER)}>
+                          <InlineAction
+                            label={file.isDir ? `Download ${file.name} as zip` : `Download ${file.name}`}
+                            icon={ActionIcon.download}
+                            onClick={() => actions.download(file)}
+                          />
+                          <InlineAction
+                            label={`Share ${file.name}`}
+                            icon={ActionIcon.share}
+                            onClick={() => actions.share(file)}
+                          />
+                        </div>
+                        <FileActionsMenu
+                          file={file}
+                          isStarred={isStarred}
+                          actions={actions}
+                          className={cn(REVEAL_ON_HOVER, "data-[state=open]:opacity-100")}
+                        />
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
               })}
-            </TableBody>
-          </Table>
-        </div>
-      </div>
-
-      <RenameDialog
-        open={renameDialog.open}
-        onOpenChange={(open) => setRenameDialog({ ...renameDialog, open })}
-        fileName={renameDialog.fileName}
-        currentPath={currentPath}
-        onSuccess={onRefresh}
-      />
-
-      <MoveDialog
-        open={moveDialog.open}
-        onOpenChange={(open) => setMoveDialog({ ...moveDialog, open })}
-        fileName={moveDialog.fileName}
-        currentPath={currentPath}
-        onSuccess={onRefresh}
-        mode={moveDialog.mode}
-      />
-
-      <ShareLinkDialog
-        open={shareDialog.open}
-        onOpenChange={(open) => setShareDialog({ ...shareDialog, open })}
-        fileName={shareDialog.fileName}
-        currentPath={currentPath}
-        isDir={shareDialog.isDir}
-      />
-
-      <AlertDialog
-        open={deleteConfirm.open}
-        onOpenChange={(open) => setDeleteConfirm({ ...deleteConfirm, open })}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Move to Trash</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to move{" "}
-              <span className="font-semibold">"{deleteConfirm.fileName}"</span>{" "}
-              to trash?
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                deleteFile(deleteConfirm.fileName, e);
-                setDeleteConfirm({ open: false, fileName: "" });
-              }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+        </TableBody>
+      </Table>
+    </div>
   );
 };
 

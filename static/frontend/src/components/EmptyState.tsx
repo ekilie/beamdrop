@@ -1,111 +1,69 @@
-import { motion } from "framer-motion";
-import { Cloud, Upload, FolderOpen } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
+import { AnimateIcon } from "@animate-ui/react/icons";
 
 interface EmptyStateProps {
   searchTerm?: string;
   onUploadClick?: () => void;
+  onClearSearch?: () => void;
+  /** True when the folder only holds hidden (dot) files. */
+  hiddenCount?: number;
+  onShowHidden?: () => void;
 }
 
-export const EmptyState: React.FC<EmptyStateProps> = ({ searchTerm, onUploadClick }) => {
-  if (searchTerm) {
-    return (
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col items-center justify-center py-16"
-      >
-        <motion.div
-          animate={{
-            rotate: [0, -10, 10, -10, 0],
-          }}
-          transition={{
-            duration: 2,
-            repeat: Infinity,
-            repeatDelay: 3,
-          }}
-          className="mb-6"
-        >
-          <div className="w-32 h-32 rounded-full bg-muted/50 flex items-center justify-center">
-            <FolderOpen className="w-16 h-16 text-muted-foreground" />
-          </div>
-        </motion.div>
-        <h3 className="text-xl font-mono font-bold text-foreground mb-2">
-          NO MATCHING FILES
-        </h3>
-        <p className="text-muted-foreground font-mono text-sm">
-          Try a different search term
-        </p>
-      </motion.div>
-    );
-  }
+/**
+ * Dotted-grid empty state: one sentence and the view's primary action.
+ */
+export const EmptyState: React.FC<EmptyStateProps> = ({
+  searchTerm,
+  onUploadClick,
+  onClearSearch,
+  hiddenCount = 0,
+  onShowHidden,
+}) => {
+  const filtering = !!searchTerm?.trim();
 
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.9 }}
-      animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.5 }}
-      className="flex flex-col items-center justify-center py-16"
-    >
-      <motion.div
-        animate={{
-          y: [0, -10, 0],
-        }}
-        transition={{
-          duration: 3,
-          repeat: Infinity,
-          ease: "easeInOut",
-        }}
-        className="mb-8 relative"
-      >
-        <motion.div
-          animate={{
-            scale: [1, 1.1, 1],
-            opacity: [0.5, 0.8, 0.5],
-          }}
-          transition={{
-            duration: 2,
-            repeat: Infinity,
-            ease: "easeInOut",
-          }}
-          className="absolute inset-0 bg-primary/20 rounded-full blur-xl"
-        />
-        <div className="w-32 h-32 rounded-full bg-gradient-to-br from-primary/20 to-accent/20 flex items-center justify-center relative">
-          <Cloud className="w-16 h-16 text-primary" />
-        </div>
-      </motion.div>
+    <div className="dot-grid flex animate-fade-in flex-col items-center justify-center rounded-lg px-6 py-16 text-center">
+      <span className="mb-4 grid size-12 place-items-center rounded-lg border border-border bg-card text-muted-foreground shadow-subtle">
+        {filtering ? <ActionIcon.search size={22} /> : <PlaceIcon.files size={22} />}
+      </span>
 
-      <motion.h3
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.2 }}
-        className="text-2xl font-mono font-bold text-foreground mb-2"
-      >
-        NO FILES YET
-      </motion.h3>
-      
-      <motion.p
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.3 }}
-        className="text-muted-foreground font-mono text-sm mb-8 text-center max-w-md"
-      >
-        Upload your first file to get started with your cloud storage
-      </motion.p>
-
-      {onUploadClick && (
-        <motion.button
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.4 }}
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
-          onClick={onUploadClick}
-          className="flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg font-mono font-bold uppercase tracking-wide hover:bg-primary/90 transition-colors"
-        >
-          <Upload className="w-5 h-5" />
-          Upload Files
-        </motion.button>
+      {filtering ? (
+        <>
+          <h3 className="font-display text-lg font-semibold text-foreground">No matches</h3>
+          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+            Nothing in this folder matches “<span className="font-mono text-foreground">{searchTerm}</span>”.
+          </p>
+          {onClearSearch && (
+            <Button variant="outline" size="sm" className="mt-5" onClick={onClearSearch}>
+              Clear filter
+            </Button>
+          )}
+        </>
+      ) : (
+        <>
+          <h3 className="font-display text-lg font-semibold text-foreground">This folder is empty</h3>
+          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+            Drop files anywhere on this page, or upload from your device.
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            {onUploadClick && (
+              <AnimateIcon animateOnHover asChild>
+                <Button onClick={onUploadClick}>
+                  <ActionIcon.upload size={16} />
+                  Upload files
+                </Button>
+              </AnimateIcon>
+            )}
+            {hiddenCount > 0 && onShowHidden && (
+              <Button variant="ghost" size="sm" onClick={onShowHidden}>
+                Show {hiddenCount} hidden {hiddenCount === 1 ? "item" : "items"}
+              </Button>
+            )}
+          </div>
+        </>
       )}
-    </motion.div>
+    </div>
   );
 };

@@ -1,34 +1,23 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
 import { toast } from "@/hooks/use-toast";
-import {
-  Copy,
-  Check,
-  Link2,
-  Lock,
-  Calendar,
-  ExternalLink,
-  Loader2,
-  FolderIcon,
-  FileIcon,
-  Download,
-} from "lucide-react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { ActionIcon, PlaceIcon } from "@/components/icons/actions";
+import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
+import { ContinuousTabs } from "@/components/watermelon/continuous-tabs";
+import { ShowQr } from "@/components/watermelon/show-qr";
+import { formatDateTime, openExternal } from "@/components/management/ManagementKit";
 
 interface ShareLinkDialogProps {
   open: boolean;
@@ -36,16 +25,45 @@ interface ShareLinkDialogProps {
   fileName: string;
   currentPath: string;
   isDir?: boolean;
+  /** Called after a link is created (e.g. to refresh a list). */
+  onCreated?: () => void;
 }
 
 const EXPIRY_PRESETS = [
-  { label: "No expiry", value: "none" },
-  { label: "1 hour", value: "1" },
-  { label: "24 hours", value: "24" },
-  { label: "7 days", value: "168" },
-  { label: "30 days", value: "720" },
-  { label: "Custom...", value: "custom" },
+  { id: "none", label: "Never" },
+  { id: "1", label: "1h" },
+  { id: "24", label: "24h" },
+  { id: "168", label: "7d" },
+  { id: "720", label: "30d" },
+  { id: "custom", label: "Custom" },
 ];
+
+interface CreatedShare {
+  url: string;
+  downloadUrl: string;
+  expiresAt: string | null;
+  hasPassword: boolean;
+}
+
+/** Field with a mono read-only value and an inline copy button. */
+function LinkField({ id, label, value, extra }: { id: string; label: string; value: string; extra?: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="flex gap-2">
+        <Input
+          id={id}
+          value={value}
+          readOnly
+          onFocus={(e) => e.currentTarget.select()}
+          className="font-mono text-xs"
+        />
+        <CopyConfirmButton value={value} label={`Copy ${label.toLowerCase()}`} iconOnly size="icon" />
+        {extra}
+      </div>
+    </div>
+  );
+}
 
 export function ShareLinkDialog({
   open,
@@ -53,72 +71,63 @@ export function ShareLinkDialog({
   fileName,
   currentPath,
   isDir = false,
+  onCreated,
 }: ShareLinkDialogProps) {
-  const [shareLink, setShareLink] = useState<string>("");
-  const [downloadLink, setDownloadLink] = useState<string>("");
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
-  const [password, setPassword] = useState<string>("");
-  const [expiresIn, setExpiresIn] = useState<string>(""); // in hours
-  const [expiryPreset, setExpiryPreset] = useState<string>("none");
+  const uid = useId();
+  const [created, setCreated] = useState<CreatedShare | null>(null);
+  const [password, setPassword] = useState("");
+  const [customHours, setCustomHours] = useState("");
+  const [expiryPreset, setExpiryPreset] = useState("none");
   const [isGenerating, setIsGenerating] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [copiedDownload, setCopiedDownload] = useState(false);
+  // When opened without a target (e.g. from the shares page), ask for a path.
+  const pickPath = !fileName;
+  const [manualPath, setManualPath] = useState("");
+  const manualTarget = manualPath.trim().replace(/^\/+/, "");
 
-  const getExpiryHours = (): number => {
-    if (expiryPreset === "custom") return parseFloat(expiresIn);
-    if (expiryPreset && expiryPreset !== "none")
-      return parseFloat(expiryPreset);
+  const expiryHours = (): number => {
+    if (expiryPreset === "custom") return parseFloat(customHours);
+    if (expiryPreset !== "none") return parseFloat(expiryPreset);
     return NaN;
   };
 
+  const customInvalid =
+    expiryPreset === "custom" && !(parseFloat(customHours) > 0);
+
   const generateShareLink = async () => {
+    if (customInvalid || (pickPath && !manualTarget)) return;
     setIsGenerating(true);
     try {
-      const filePath =
-        currentPath === "." ? fileName : `${currentPath}/${fileName}`;
-
-      const requestBody: {
-        path: string;
-        password?: string;
-        expiresIn?: number;
-      } = {
-        path: filePath,
-      };
-
-      if (password) {
-        requestBody.password = password;
-      }
-
-      const hours = getExpiryHours();
-      if (!isNaN(hours) && hours > 0) {
-        requestBody.expiresIn = hours * 3600; // Convert hours to seconds
-      }
+      const filePath = pickPath
+        ? manualTarget
+        : currentPath === "." || !currentPath
+          ? fileName
+          : `${currentPath}/${fileName}`;
+      const body: { path: string; password?: string; expiresIn?: number } = { path: filePath };
+      if (password) body.password = password;
+      const hours = expiryHours();
+      if (!Number.isNaN(hours) && hours > 0) body.expiresIn = Math.round(hours * 3600);
 
       const response = await fetch("/api/shares", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(requestBody),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
       });
-
-      if (!response.ok) {
-        throw new Error("Failed to create shareable link");
-      }
+      if (!response.ok) throw new Error("create failed");
 
       const data = await response.json();
-      setShareLink(data.url);
-      setDownloadLink(data.downloadUrl);
-      setExpiresAt(data.expiresAt || null);
-
-      toast({
-        title: "Success",
-        description: "Shareable link created successfully",
+      setCreated({
+        url: data.url,
+        downloadUrl: data.downloadUrl,
+        expiresAt: data.expiresAt || null,
+        hasPassword: !!password,
       });
-    } catch (error) {
+      // Don't keep the plaintext password around once the link exists.
+      setPassword("");
+      onCreated?.();
+    } catch {
       toast({
-        title: "Error",
-        description: "Failed to create shareable link",
+        title: "Couldn't create share link",
+        description: "Check your connection and try again.",
         variant: "destructive",
       });
     } finally {
@@ -126,232 +135,169 @@ export function ShareLinkDialog({
     }
   };
 
-  const copyToClipboard = async () => {
-    try {
-      await navigator.clipboard.writeText(shareLink);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-      toast({
-        title: "Copied",
-        description: "Link copied to clipboard",
-      });
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to copy link",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const copyDownloadLink = async () => {
-    try {
-      await navigator.clipboard.writeText(downloadLink);
-      setCopiedDownload(true);
-      setTimeout(() => setCopiedDownload(false), 2000);
-      toast({
-        title: "Copied",
-        description: "Download link copied to clipboard",
-      });
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to copy download link",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const openInNewTab = () => {
-    window.open(shareLink, "_blank");
-  };
-
-  const handleClose = () => {
-    setShareLink("");
-    setDownloadLink("");
+  const reset = () => {
+    setCreated(null);
     setPassword("");
-    setExpiresIn("");
+    setCustomHours("");
     setExpiryPreset("none");
-    setExpiresAt(null);
-    setCopied(false);
-    setCopiedDownload(false);
-    onOpenChange(false);
+    setManualPath("");
   };
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next) reset();
+    onOpenChange(next);
+  };
+
+  const TargetIcon = isDir ? ActionIcon.newFolder : PlaceIcon.files;
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md max-h-[85vh] overflow-y-auto">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-mono uppercase">Share Link</DialogTitle>
-          <DialogDescription>
-            <span className="inline-flex items-center gap-1.5">
-              {isDir ? (
-                <FolderIcon className="w-4 h-4 text-primary" />
-              ) : (
-                <FileIcon className="w-4 h-4 text-muted-foreground" />
-              )}
-              Create a shareable link for{" "}
-              <span className="font-semibold">{fileName}</span>
-            </span>
-          </DialogDescription>
+          <DialogTitle>{created ? "Share link ready" : "New share link"}</DialogTitle>
+          {pickPath ? (
+            <DialogDescription>
+              {created ? manualTarget : "Share a file or folder by its path in your storage."}
+            </DialogDescription>
+          ) : (
+            <DialogDescription className="flex min-w-0 items-center gap-1.5">
+              <TargetIcon size={14} className="shrink-0" />
+              <span className="truncate text-sm font-medium text-foreground" title={fileName}>
+                {fileName}
+              </span>
+            </DialogDescription>
+          )}
         </DialogHeader>
 
-        {!shareLink ? (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="password" className="flex items-center gap-2">
-                <Lock className="w-4 h-4" />
-                Password (optional)
-              </Label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="Enter password to protect link"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                Leave empty for public access
-              </p>
-            </div>
+        {!created ? (
+          <form
+            className="space-y-5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void generateShareLink();
+            }}
+          >
+            {pickPath && (
+              <div className="space-y-1.5">
+                <Label htmlFor={`${uid}-path`}>File or folder path</Label>
+                <Input
+                  id={`${uid}-path`}
+                  placeholder="photos/2026/trip.zip"
+                  value={manualPath}
+                  onChange={(e) => setManualPath(e.target.value)}
+                  className="font-mono"
+                  autoFocus
+                  required
+                />
+              </div>
+            )}
 
             <div className="space-y-2">
-              <Label htmlFor="expiryPreset" className="flex items-center gap-2">
-                <Calendar className="w-4 h-4" />
-                Expiry
-              </Label>
-              <Select value={expiryPreset} onValueChange={setExpiryPreset}>
-                <SelectTrigger id="expiryPreset">
-                  <SelectValue placeholder="No expiry" />
-                </SelectTrigger>
-                <SelectContent>
-                  {EXPIRY_PRESETS.map((preset) => (
-                    <SelectItem key={preset.value} value={preset.value}>
-                      {preset.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <p id={`${uid}-expiry`} className="text-sm font-medium text-foreground">
+                Expires
+              </p>
+              <ContinuousTabs
+                aria-label="Link expiry"
+                tabs={EXPIRY_PRESETS}
+                activeId={expiryPreset}
+                onChange={setExpiryPreset}
+                className="flex w-full [&>button]:flex-1"
+              />
               {expiryPreset === "custom" && (
-                <div className="pt-1">
+                <div className="flex items-center gap-2 pt-1">
                   <Input
-                    id="expiresIn"
+                    id={`${uid}-hours`}
                     type="number"
-                    placeholder="Hours until expiry"
+                    inputMode="decimal"
                     min="1"
-                    value={expiresIn}
-                    onChange={(e) => setExpiresIn(e.target.value)}
+                    placeholder="48"
+                    aria-label="Hours until expiry"
+                    aria-invalid={customHours !== "" && customInvalid}
+                    value={customHours}
+                    onChange={(e) => setCustomHours(e.target.value)}
+                    className="w-28 font-mono"
+                    autoFocus
                   />
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Enter number of hours
-                  </p>
+                  <span className="text-sm text-muted-foreground">hours</span>
                 </div>
               )}
             </div>
 
-            <Button
-              onClick={generateShareLink}
-              disabled={isGenerating}
-              className="w-full"
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Generating...
-                </>
-              ) : (
-                <>
-                  <Link2 className="w-4 h-4 mr-2" />
-                  Generate Link
-                </>
-              )}
-            </Button>
-          </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${uid}-password`}>
+                Password <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Input
+                id={`${uid}-password`}
+                type="password"
+                autoComplete="new-password"
+                placeholder="Leave empty for anyone with the link"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
+                Cancel
+              </Button>
+              <AnimateIcon animateOnHover asChild>
+                <Button type="submit" disabled={isGenerating || customInvalid || (pickPath && !manualTarget)}>
+                  <ActionIcon.copyLink size={16} />
+                  {isGenerating ? "Creating…" : "Create link"}
+                </Button>
+              </AnimateIcon>
+            </DialogFooter>
+          </form>
         ) : (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="shareLink" className="flex items-center gap-2">
-                <Link2 className="w-4 h-4" />
-                Preview Link
-              </Label>
-              <div className="flex gap-2">
-                <Input
-                  id="shareLink"
-                  value={shareLink}
-                  readOnly
-                  className="font-mono text-sm"
-                />
-                <Button
-                  size="icon"
-                  variant="outline"
-                  onClick={copyToClipboard}
-                  className="flex-shrink-0"
-                >
-                  {copied ? (
-                    <Check className="w-4 h-4 text-green-500" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                </Button>
-                <Button
-                  size="icon"
-                  variant="outline"
-                  onClick={openInNewTab}
-                  className="flex-shrink-0"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                </Button>
-              </div>
+          <div className="space-y-5">
+            <LinkField
+              id={`${uid}-share`}
+              label="Share link"
+              value={created.url}
+              extra={
+                <AnimateIcon animateOnHover asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    aria-label="Open share link"
+                    title="Open share link"
+                    onClick={() => openExternal(created.url)}
+                  >
+                    <ActionIcon.openExternal size={16} />
+                  </Button>
+                </AnimateIcon>
+              }
+            />
+            <LinkField id={`${uid}-download`} label="Direct download" value={created.downloadUrl} />
+
+            <div className="flex flex-wrap items-center gap-2">
+              {created.hasPassword && (
+                <Badge variant="info">
+                  <ActionIcon.protect size={12} />
+                  Password
+                </Badge>
+              )}
+              <Badge variant={created.expiresAt ? "warning" : "outline"}>
+                {created.expiresAt ? `Expires ${formatDateTime(created.expiresAt)}` : "No expiry"}
+              </Badge>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="downloadLink" className="flex items-center gap-2">
-                <Download className="w-4 h-4" />
-                Download Link
-              </Label>
-              <div className="flex gap-2">
-                <Input
-                  id="downloadLink"
-                  value={downloadLink}
-                  readOnly
-                  className="font-mono text-sm"
-                />
-                <Button
-                  size="icon"
-                  variant="outline"
-                  onClick={copyDownloadLink}
-                  className="flex-shrink-0"
-                >
-                  {copiedDownload ? (
-                    <Check className="w-4 h-4 text-green-500" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                </Button>
-              </div>
-            </div>
-
-            {password && (
-              <div className="p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-md">
-                <p className="text-sm text-yellow-700 dark:text-yellow-400 flex items-center gap-2">
-                  <Lock className="w-4 h-4" />
-                  This link is password protected. Append <code className="text-xs bg-yellow-500/20 px-1 rounded">?pwd=PASSWORD</code> to the download link for direct access.
-                </p>
-              </div>
+            {created.hasPassword && (
+              <p className="text-xs text-muted-foreground">
+                Recipients are asked for the password. For scripted downloads, append{" "}
+                <code className="rounded-sm bg-muted px-1 font-mono">?pwd=…</code> to the download link.
+              </p>
             )}
 
-            {expiresAt && (
-              <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-md">
-                <p className="text-sm text-blue-700 dark:text-blue-400 flex items-center gap-2">
-                  <Calendar className="w-4 h-4" />
-                  Expires: {new Date(expiresAt).toLocaleString()}
-                </p>
-              </div>
-            )}
+            <ShowQr value={created.url} />
 
-            <Button onClick={handleClose} className="w-full" variant="outline">
-              Done
-            </Button>
+            <DialogFooter>
+              <Button type="button" onClick={() => handleOpenChange(false)}>
+                Done
+              </Button>
+            </DialogFooter>
           </div>
         )}
       </DialogContent>

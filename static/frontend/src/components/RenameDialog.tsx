@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,6 +11,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "@/hooks/use-toast";
+import { readErrorMessage } from "@/lib/utils";
+import { joinPath, validateEntryName } from "@/lib/filePath";
 
 interface RenameDialogProps {
   open: boolean;
@@ -18,98 +20,121 @@ interface RenameDialogProps {
   fileName: string;
   currentPath: string;
   onSuccess: () => void;
+  /** Sibling names, for a fast duplicate check. */
+  existingNames?: string[];
+  isDir?: boolean;
 }
 
-export function RenameDialog({ open, onOpenChange, fileName, currentPath, onSuccess }: RenameDialogProps) {
+export function RenameDialog({
+  open,
+  onOpenChange,
+  fileName,
+  currentPath,
+  onSuccess,
+  existingNames = [],
+  isDir = false,
+}: RenameDialogProps) {
   const [newName, setNewName] = useState(fileName);
   const [isRenaming, setIsRenaming] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setNewName(fileName);
-  }, [fileName]);
+    if (open) setNewName(fileName);
+  }, [open, fileName]);
 
-  const handleRename = async () => {
-    if (!newName.trim() || newName === fileName) {
-      toast({
-        title: "Error",
-        description: "Please enter a different name",
-        variant: "destructive",
-      });
+  const trimmed = newName.trim();
+  const unchanged = trimmed === fileName;
+  const error =
+    validateEntryName(newName) ??
+    (!unchanged && existingNames.includes(trimmed) ? "Something with that name already exists here." : null);
+
+  // Select the stem (not the extension) so typing replaces just the name.
+  const selectStem = () => {
+    const el = inputRef.current;
+    if (!el) return;
+    const dot = isDir ? -1 : fileName.lastIndexOf(".");
+    el.setSelectionRange(0, dot > 0 ? dot : fileName.length);
+  };
+
+  const handleRename = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (error || isRenaming) return;
+    if (unchanged) {
+      onOpenChange(false);
       return;
     }
 
     setIsRenaming(true);
     try {
-      const oldPath = currentPath === "." ? fileName : `${currentPath}/${fileName}`;
       const response = await fetch("/rename", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ oldPath, newName }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ oldPath: joinPath(currentPath, fileName), newName: trimmed }),
       });
 
       if (response.ok) {
-        toast({
-          title: "Renamed Successfully",
-          description: `"${fileName}" has been renamed to "${newName}".`,
-        });
+        toast({ title: "Renamed", description: `${fileName} → ${trimmed}` });
         onOpenChange(false);
         onSuccess();
       } else {
-        const error = await response.json();
         toast({
-          title: "Error",
-          description: error.error || "Failed to rename",
+          title: "Couldn't rename",
+          description: await readErrorMessage(response, "Failed to rename."),
           variant: "destructive",
         });
       }
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to rename file/folder",
-        variant: "destructive",
-      });
+    } catch {
+      toast({ title: "Couldn't rename", description: "Check your connection and try again.", variant: "destructive" });
     } finally {
       setIsRenaming(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[425px]">
-        <DialogHeader>
-          <DialogTitle className="font-mono uppercase tracking-wide">Rename</DialogTitle>
-          <DialogDescription className="font-mono text-xs">
-            Enter a new name for "{fileName}"
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-4 py-4">
-          <div className="grid gap-2">
-            <Label htmlFor="newName" className="font-mono text-xs uppercase">
-              New Name
-            </Label>
+    <Dialog open={open} onOpenChange={(next) => !isRenaming && onOpenChange(next)}>
+      <DialogContent
+        className="sm:max-w-md"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          inputRef.current?.focus();
+          selectStem();
+        }}
+      >
+        <form onSubmit={handleRename} noValidate>
+          <DialogHeader>
+            <DialogTitle>Rename</DialogTitle>
+            <DialogDescription className="truncate">
+              Renaming <span className="font-medium text-foreground">{fileName}</span>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2 py-5">
+            <Label htmlFor="newName">New name</Label>
             <Input
+              ref={inputRef}
               id="newName"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  handleRename();
-                }
-              }}
               className="font-mono"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={!!error && trimmed !== ""}
+              aria-describedby={error ? "newName-error" : undefined}
             />
+            {error && trimmed !== "" && (
+              <p id="newName-error" className="text-xs text-destructive" role="alert">
+                {error}
+              </p>
+            )}
           </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isRenaming}>
-            Cancel
-          </Button>
-          <Button onClick={handleRename} disabled={isRenaming || !newName.trim()}>
-            {isRenaming ? "Renaming..." : "Rename"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={isRenaming}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={isRenaming || !!error || unchanged}>
+              {isRenaming ? "Renaming…" : "Rename"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

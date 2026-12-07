@@ -1,63 +1,52 @@
-import { useRouter, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
-import { FileQuestion, ArrowLeft } from "lucide-react";
+import { LogoMark } from "@/components/brand/Logo";
+import { PlaceIcon } from "@/components/icons/actions";
 
 const NotFound = () => {
-  const router = useRouter();
-  const navigate = useNavigate();
-  const pathname = router.state.location.pathname;
-
-  useEffect(() => {
-    console.error(
-      "404 Error: User attempted to access non-existent route:",
-      pathname
-    );
-  }, [pathname]);
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
-      {/* Background decoration */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-1/4 left-1/4 w-64 h-64 bg-primary/5 rounded-full blur-3xl animate-pulse" />
-        <div className="absolute bottom-1/4 right-1/4 w-48 h-48 bg-accent/5 rounded-full blur-3xl animate-pulse" />
-      </div>
+    <div className="dot-grid relative flex min-h-svh items-center justify-center bg-background px-4 py-12">
+      {/* Fade the dot grid out towards the edges */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,hsl(var(--background))_70%)]"
+      />
 
-      <div className="relative w-full max-w-md animate-fade-in">
-        <div className="bg-card border-2 border-border rounded-2xl p-8 shadow-2xl animate-scale-in text-center">
-          <div className="flex justify-center mb-6">
-            <div className="p-4 rounded-2xl bg-muted/50 border border-border">
-              <FileQuestion className="w-12 h-12 text-muted-foreground" />
-            </div>
-          </div>
+      <main className="relative w-full max-w-md animate-rise-in text-center">
+        <Link
+          to="/"
+          aria-label="Beamdrop home"
+          className="mx-auto mb-10 inline-flex items-center gap-2 rounded-md"
+        >
+          <LogoMark className="size-6" />
+          <span className="font-display text-[1rem] font-semibold tracking-[-0.035em] text-foreground">
+            beamdrop
+          </span>
+        </Link>
 
-          <h1 className="text-6xl font-bold font-mono uppercase tracking-wider bg-gradient-to-r from-primary via-accent to-primary bg-clip-text text-transparent mb-2 animate-slide-up">
-            404
-          </h1>
-
-          <p className="text-lg font-mono uppercase tracking-wide text-foreground mb-2">
-            Page not found
-          </p>
-
-          <p className="text-sm font-mono text-muted-foreground uppercase tracking-wide mb-6">
-            The route{" "}
-            <span className="text-primary break-all normal-case">{pathname}</span>{" "}
-            doesn't exist
-          </p>
-
-          <Button
-            onClick={() => navigate({ to: "/" })}
-            className="w-full font-mono uppercase tracking-wide transition-smooth hover:scale-[1.02] gap-2"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            Return to Home
-          </Button>
-        </div>
-
-        <p className="text-center mt-4 text-xs font-mono text-muted-foreground uppercase tracking-wide animate-fade-in">
-          BeamDrop
+        <h1 className="text-4xl font-semibold text-foreground sm:text-5xl">
+          Nothing beamed here
+        </h1>
+        <p className="mx-auto mt-4 max-w-[46ch] text-sm text-muted-foreground">
+          There is no page at{" "}
+          <code className="break-all rounded-sm bg-sunken px-1.5 py-0.5 font-mono text-xs text-foreground">
+            {pathname}
+          </code>
+          . It may have moved, or the link was mistyped.
         </p>
-      </div>
+
+        <AnimateIcon animateOnHover asChild>
+          <Button asChild className="mt-8">
+            <Link to="/">
+              <PlaceIcon.files size={16} />
+              Back to files
+            </Link>
+          </Button>
+        </AnimateIcon>
+      </main>
     </div>
   );
 };

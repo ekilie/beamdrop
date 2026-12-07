@@ -1,58 +1,68 @@
-import { useState, useCallback } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Upload } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
+import { ActionIcon } from "@/components/icons/actions";
 import { cn } from "@/lib/utils";
+import { displayPath } from "@/lib/filePath";
 
 interface DropZoneProps {
   onDrop: (files: File[]) => void;
   className?: string;
   children?: React.ReactNode;
+  /** Folder the files will land in, shown in the overlay. */
+  currentPath?: string;
+  disabled?: boolean;
 }
 
-export const DropZone: React.FC<DropZoneProps> = ({
-  onDrop,
-  className,
-  children,
-}) => {
+const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
+/**
+ * Wraps the file browser and shows a quiet overlay while files are dragged
+ * over it. Uses an enter/leave depth counter so moving across child
+ * elements doesn't make the overlay flicker, and ignores in-page drags of
+ * text or links.
+ */
+export const DropZone: React.FC<DropZoneProps> = ({ onDrop, className, children, currentPath = ".", disabled }) => {
   const [isDragging, setIsDragging] = useState(false);
+  const depth = useRef(0);
 
-  const handleDragEnter = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragging(true);
-  }, []);
+  const handleDragEnter = useCallback(
+    (e: React.DragEvent) => {
+      if (disabled || !hasFiles(e)) return;
+      e.preventDefault();
+      depth.current += 1;
+      setIsDragging(true);
+    },
+    [disabled],
+  );
 
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const handleDragLeave = useCallback(
+    (e: React.DragEvent) => {
+      if (disabled || !hasFiles(e)) return;
+      e.preventDefault();
+      depth.current = Math.max(0, depth.current - 1);
+      if (depth.current === 0) setIsDragging(false);
+    },
+    [disabled],
+  );
 
-    // Only set to false if we're leaving the drop zone entirely
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX;
-    const y = e.clientY;
-
-    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) {
-      setIsDragging(false);
-    }
-  }, []);
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-  }, []);
+  const handleDragOver = useCallback(
+    (e: React.DragEvent) => {
+      if (disabled || !hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    },
+    [disabled],
+  );
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
+      if (disabled || !hasFiles(e)) return;
       e.preventDefault();
-      e.stopPropagation();
+      depth.current = 0;
       setIsDragging(false);
-
       const files = Array.from(e.dataTransfer.files);
-      if (files.length > 0) {
-        onDrop(files);
-      }
+      if (files.length > 0) onDrop(files);
     },
-    [onDrop],
+    [onDrop, disabled],
   );
 
   return (
@@ -65,58 +75,24 @@ export const DropZone: React.FC<DropZoneProps> = ({
     >
       {children}
 
-      <AnimatePresence>
-        {isDragging && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="absolute inset-0 z-50 bg-gradient-to-br from-background/98 via-primary/5 to-background/98 backdrop-blur-md border-4 border-dashed border-primary rounded-lg flex items-center justify-center shadow-2xl"
-          >
-            <motion.div
-              initial={{ scale: 0.8, y: 20 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.8, y: 20 }}
-              transition={{ type: "spring", duration: 0.5 }}
-              className="text-center"
-            >
-              <motion.div
-                animate={{
-                  y: [0, -15, 0],
-                  rotate: [0, 5, -5, 0],
-                }}
-                transition={{
-                  duration: 2,
-                  repeat: Infinity,
-                  ease: "easeInOut",
-                }}
-                className="mb-6 relative"
-              >
-                <div className="absolute inset-0 bg-primary/30 blur-2xl rounded-full animate-pulse" />
-                <div className="relative w-24 h-24 mx-auto rounded-full bg-gradient-to-br from-primary/30 to-accent/30 flex items-center justify-center border-4 border-primary/50 shadow-lg">
-                  <Upload className="w-12 h-12 text-primary animate-pulse" />
-                </div>
-              </motion.div>
-              <motion.h3
-                className="text-2xl font-mono font-bold text-foreground mb-2"
-                animate={{ scale: [1, 1.05, 1] }}
-                transition={{ duration: 1.5, repeat: Infinity }}
-              >
-                DROP FILES HERE
-              </motion.h3>
-              <motion.p
-                className="text-muted-foreground font-mono text-sm"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.2 }}
-              >
-                Release to upload files instantly
-              </motion.p>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {isDragging && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-2 z-50 grid animate-fade-in place-items-center rounded-xl border-2 border-dashed border-primary bg-background/85 backdrop-blur-[2px]"
+        >
+          <div className="flex flex-col items-center gap-3 text-center">
+            <span className="grid size-12 place-items-center rounded-lg bg-primary-soft text-primary shadow-subtle">
+              <ActionIcon.upload size={24} animate loop />
+            </span>
+            <div className="space-y-1">
+              <p className="font-display text-lg font-semibold text-foreground">Drop to upload</p>
+              <p className="text-sm text-muted-foreground">
+                Files go to <span className="font-mono text-foreground">{displayPath(currentPath)}</span>
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

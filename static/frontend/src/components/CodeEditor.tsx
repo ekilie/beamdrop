@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from "react";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Save, FileText, Loader2, Maximize, Minimize } from "lucide-react";
+import { ActionIcon } from "@/components/icons/actions";
+import { LoaderCircle } from "@/components/animate-ui/icons/loader-circle";
 import { toast } from "@/hooks/use-toast";
+import { getFileIcon } from "@/lib/utils";
 
 import Editor from "react-simple-code-editor";
 import Prism from "prismjs";
@@ -41,10 +43,71 @@ interface CodeEditorProps {
   onClose?: () => void;
 }
 
-// Language mapping for syntax highlighting
-function getLanguageFromExtension(ext: string): string {
-  const languageMap: { [key: string]: string } = {
+/**
+ * Security: react-simple-code-editor (and the file preview) inject the
+ * highlighter's return value with dangerouslySetInnerHTML. Anything that is not
+ * Prism output must therefore be HTML-escaped first, otherwise opening a file
+ * such as `<img src=x onerror=…>.txt` would execute script. Prism.highlight
+ * escapes token text itself (Prism.util.encode).
+ */
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Our language names → loaded Prism grammar ids. */
+const prismLanguageMap: Record<string, string> = {
+  javascript: "javascript",
+  jsx: "jsx",
+  typescript: "typescript",
+  tsx: "tsx",
+  python: "python",
+  java: "java",
+  go: "go",
+  php: "php",
+  ruby: "ruby",
+  html: "markup",
+  xml: "markup",
+  markup: "markup",
+  css: "css",
+  scss: "css",
+  json: "json",
+  yaml: "yaml",
+  markdown: "markdown",
+  bash: "bash",
+  c: "c",
+  cpp: "cpp",
+  rust: "rust",
+  sql: "sql",
+};
+
+/**
+ * Safe-to-inject HTML for `code`. Only ever returns Prism output (when a
+ * grammar is loaded) or fully escaped text — never the raw input.
+ */
+export function highlightToHtml(code: string, language: string): string {
+  const prismLang = prismLanguageMap[language];
+  const grammar = prismLang ? Prism.languages[prismLang] : undefined;
+  if (!code || !grammar || typeof grammar !== "object") {
+    return escapeHtml(code);
+  }
+  try {
+    return Prism.highlight(code, grammar, prismLang);
+  } catch {
+    return escapeHtml(code);
+  }
+}
+
+/** Language name for an extension (or a lower-cased bare file name like "dockerfile"). */
+export function getLanguageFromExtension(ext: string): string {
+  const languageMap: Record<string, string> = {
     js: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
     jsx: "jsx",
     ts: "typescript",
     tsx: "tsx",
@@ -54,6 +117,8 @@ function getLanguageFromExtension(ext: string): string {
     php: "php",
     rb: "ruby",
     html: "html",
+    htm: "html",
+    xhtml: "html",
     css: "css",
     scss: "scss",
     sass: "scss",
@@ -64,6 +129,7 @@ function getLanguageFromExtension(ext: string): string {
     md: "markdown",
     sh: "bash",
     bash: "bash",
+    env: "bash",
     c: "c",
     cpp: "cpp",
     cc: "cpp",
@@ -71,16 +137,40 @@ function getLanguageFromExtension(ext: string): string {
     h: "c",
     hpp: "cpp",
     rs: "rust",
-    vue: "vue",
+    vue: "markup",
     swift: "swift",
     kt: "kotlin",
     kts: "kotlin",
     sql: "sql",
     dockerfile: "dockerfile",
+    toml: "toml",
+    ini: "ini",
+    cfg: "ini",
+    conf: "ini",
+    graphql: "graphql",
+    gql: "graphql",
+    r: "r",
+    lua: "lua",
+    perl: "perl",
+    pl: "perl",
+    tf: "hcl",
+    hcl: "hcl",
+    zig: "zig",
+    dart: "dart",
+    scala: "scala",
+    groovy: "groovy",
+    ex: "elixir",
+    exs: "elixir",
+    erl: "erlang",
+    clj: "clojure",
+    nim: "nim",
   };
 
   return languageMap[ext] || "text";
 }
+
+const EDITOR_FONT =
+  '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
 export function CodeEditor({
   initialFileName = "",
@@ -92,40 +182,12 @@ export function CodeEditor({
   const [content, setContent] = useState(initialContent);
   const [isSaving, setIsSaving] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const editorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setFileName(initialFileName);
     setContent(initialContent);
     setHasChanges(false);
   }, [initialFileName, initialContent]);
-
-  useEffect(() => {
-    const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
-    };
-
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
-    return () => {
-      document.removeEventListener("fullscreenchange", handleFullscreenChange);
-    };
-  }, []);
-
-  const toggleFullscreen = () => {
-    const editor = editorRef.current;
-    if (!editor) return;
-
-    if (!document.fullscreenElement) {
-      editor.requestFullscreen().catch((err) => {
-        console.error("Error attempting to enable fullscreen:", err);
-      });
-    } else {
-      document.exitFullscreen().catch((err) => {
-        console.error("Error attempting to exit fullscreen:", err);
-      });
-    }
-  };
 
   const handleContentChange = (value: string) => {
     setContent(value);
@@ -138,10 +200,11 @@ export function CodeEditor({
   };
 
   const handleSave = async () => {
+    if (isSaving) return;
     if (!fileName.trim()) {
       toast({
-        title: "Error",
-        description: "Please enter a file name",
+        title: "File name required",
+        description: "Give the file a name before saving.",
         variant: "destructive",
       });
       return;
@@ -164,23 +227,20 @@ export function CodeEditor({
       });
 
       if (!response.ok) {
-        const error = await response.json();
+        const error = await response.json().catch(() => ({}));
         throw new Error(error.error || "Failed to save file");
       }
 
       toast({
-        title: "Success",
-        description: `File "${fileName}" saved successfully`,
+        title: "Saved",
+        description: `${fileName} was written to disk.`,
       });
 
       setHasChanges(false);
-
-      if (onSave) {
-        onSave(fileName, content);
-      }
+      onSave?.(fileName, content);
     } catch (error) {
       toast({
-        title: "Error",
+        title: "Couldn't save",
         description:
           error instanceof Error ? error.message : "Failed to save file",
         variant: "destructive",
@@ -190,163 +250,109 @@ export function CodeEditor({
     }
   };
 
-  const fileExt = fileName.split(".").pop()?.toLowerCase() || "";
-  const language = getLanguageFromExtension(fileExt);
-  const isCode = language !== "text";
+  // Ctrl/Cmd+S: always call the latest handler. The old listener was bound
+  // once on mount and saved the initial (stale) file name and content.
+  const saveRef = useRef(handleSave);
+  saveRef.current = handleSave;
 
-  // Handle keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        handleSave();
+        void saveRef.current();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const highlightCode = (code: string): string => {
-    if (!isCode || !code || !code.trim()) {
-      return code;
-    }
+  const fileExt = fileName.split(".").pop()?.toLowerCase() || "";
+  const language = getLanguageFromExtension(fileExt);
+  const isCode = language !== "text";
 
-    // Map language names to Prism language identifiers
-    const prismLanguageMap: { [key: string]: string } = {
-      javascript: "javascript",
-      jsx: "jsx",
-      typescript: "typescript",
-      tsx: "tsx",
-      python: "python",
-      java: "java",
-      go: "go",
-      php: "php",
-      ruby: "ruby",
-      html: "markup",
-      css: "css",
-      scss: "css",
-      json: "json",
-      xml: "markup",
-      yaml: "yaml",
-      markdown: "markdown",
-      bash: "bash",
-      c: "c",
-      cpp: "cpp",
-      rust: "rust",
-      sql: "sql",
-    };
+  const highlightCode = (code: string): string =>
+    highlightToHtml(code, language);
 
-    const prismLang = prismLanguageMap[language];
-
-    if (!prismLang) {
-      return code;
-    }
-
-    const prismLanguage = Prism.languages[prismLang];
-    if (!prismLanguage || typeof prismLanguage !== "object") {
-      return code;
-    }
-
-    try {
-      return Prism.highlight(code, prismLanguage, prismLang);
-    } catch (e) {
-      // If highlighting fails, return unhighlighted code
-      console.warn("Prism highlighting error for language:", prismLang, e);
-      return code;
-    }
-  };
+  const lineCount = content.split("\n").length;
 
   return (
-    <div ref={editorRef} className="flex flex-col h-full bg-background">
-      {/* Header */}
-      <div className="flex flex-wrap items-center gap-3 sm:gap-4 px-3 sm:px-6 py-3 sm:py-4 border-b border-border bg-card">
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="flex items-center justify-center w-10 h-10 bg-primary/10 rounded-lg border border-primary/20 shrink-0">
-            <FileText className="w-5 h-5 text-primary" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <Label
-              htmlFor="fileName"
-              className="text-xs text-muted-foreground font-mono uppercase mb-1.5 block"
-            >
-              File Name
-            </Label>
-            <Input
-              id="fileName"
-              value={fileName}
-              onChange={handleFileNameChange}
-              placeholder="example.js"
-              className="font-mono text-sm h-9"
-            />
-          </div>
-          {isCode && (
-            <Badge
-              variant="secondary"
-              className="font-mono text-xs shrink-0 h-fit"
-            >
-              {language.toUpperCase()}
-            </Badge>
-          )}
+    <div className="flex h-full flex-col bg-card">
+      {/* Toolbar: name · language · unsaved · save */}
+      <div className="flex items-center gap-2 border-b px-3 py-2 sm:px-4">
+        <div className="grid size-8 shrink-0 place-items-center rounded-md bg-primary-soft text-primary">
+          {getFileIcon(fileName || "untitled.txt", "size-4")}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {hasChanges && (
-            <Badge variant="outline" className="text-xs font-normal">
-              Unsaved
-            </Badge>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={toggleFullscreen}
-            className="shrink-0"
+        <label htmlFor="editor-file-name" className="sr-only">
+          File name
+        </label>
+        <Input
+          id="editor-file-name"
+          value={fileName}
+          onChange={handleFileNameChange}
+          placeholder="untitled.txt"
+          spellCheck={false}
+          autoComplete="off"
+          className="h-8 min-w-0 max-w-xs flex-1 font-mono text-xs"
+        />
+        {isCode && (
+          <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">
+            {language}
+          </Badge>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <span
+            className="flex items-center gap-1.5 font-mono text-2xs text-muted-foreground"
+            aria-live="polite"
           >
-            {isFullscreen ? (
-              <Minimize className="w-4 h-4" />
-            ) : (
-              <Maximize className="w-4 h-4" />
-            )}
-          </Button>
-          <Button
-            onClick={handleSave}
-            disabled={isSaving || !hasChanges}
-            size="sm"
-            className="gap-2"
-          >
-            {isSaving ? (
+            {hasChanges && (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Saving...
-              </>
-            ) : (
-              <>
-                <Save className="w-4 h-4" />
-                Save
+                <span
+                  className="size-1.5 rounded-full bg-warning"
+                  aria-hidden
+                />
+                <span className="hidden sm:inline">Unsaved</span>
+                <span className="sr-only sm:hidden">Unsaved changes</span>
               </>
             )}
-          </Button>
+          </span>
+          <AnimateIcon animateOnHover asChild>
+            <Button
+              onClick={handleSave}
+              disabled={isSaving || !hasChanges}
+              size="sm"
+              title="Save (Ctrl+S)"
+            >
+              {isSaving ? (
+                <LoaderCircle size={16} className="animate-spin" />
+              ) : (
+                <ActionIcon.confirm size={16} />
+              )}
+              {isSaving ? "Saving…" : "Save"}
+            </Button>
+          </AnimateIcon>
         </div>
       </div>
 
-      {/* Editor */}
-      <div className="flex-1 overflow-auto relative bg-background">
+      {/* Editor: sunken Plex Mono well */}
+      <div className="scrollbar-thin relative flex-1 overflow-auto bg-sunken">
         <div className="absolute inset-0">
           <Editor
             value={content}
             onValueChange={handleContentChange}
             highlight={highlightCode}
-            placeholder="Start writing your code here..."
+            placeholder="Start typing…"
             padding={16}
+            spellCheck={false}
             style={{
-              fontFamily:
-                'ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace',
-              fontSize: 14,
-              lineHeight: 1.6,
+              fontFamily: EDITOR_FONT,
+              fontSize: 13,
+              lineHeight: 1.65,
               minHeight: "100%",
               outline: "none",
               backgroundColor: "transparent",
               color: "hsl(var(--foreground))",
+              fontVariantLigatures: "none",
             }}
             textareaClassName="editor-textarea"
             preClassName="editor-pre"
@@ -354,15 +360,20 @@ export function CodeEditor({
         </div>
       </div>
 
-      {/* Footer */}
-      <div className="flex items-center justify-between px-3 sm:px-4 py-2 border-t border-border bg-muted/30 text-xs text-muted-foreground font-mono">
+      {/* Status bar */}
+      <div className="flex h-8 items-center justify-between border-t px-3 font-mono text-2xs tabular-nums text-muted-foreground sm:px-4">
         <div className="flex items-center gap-4">
-          <span>Lines: {content.split("\n").length}</span>
-          <span>Chars: {content.length}</span>
+          <span>
+            {lineCount.toLocaleString()} line{lineCount === 1 ? "" : "s"}
+          </span>
+          <span>{content.length.toLocaleString()} chars</span>
+          <span className="hidden sm:inline">
+            {isCode ? language : "plain text"}
+          </span>
         </div>
-        <div className="hidden sm:flex items-center gap-2">
-          <kbd className="px-2 py-1 bg-background border border-border rounded text-xs">
-            Ctrl+S
+        <div className="hidden items-center gap-1.5 sm:flex">
+          <kbd className="rounded-sm border border-border-strong bg-card px-1.5 py-px text-2xs text-foreground">
+            Ctrl S
           </kbd>
           <span>to save</span>
         </div>

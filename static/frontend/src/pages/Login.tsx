@@ -1,200 +1,152 @@
 import { useState } from "react";
-import { Lock, Eye, EyeOff, Shield, KeyRound, AlertCircle } from "lucide-react";
+import { AnimateIcon } from "@animate-ui/react/icons";
+import { ArrowRight } from "@/components/animate-ui/icons/arrow-right";
+import { CircleAlert } from "@/components/animate-ui/icons/circle-alert";
+import { LoaderCircle } from "@/components/animate-ui/icons/loader-circle";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-
+import { Logo } from "@/components/brand/Logo";
+import { MeshPanel, CaptionCarousel } from "@/components/brand/MeshHero";
+import { LOGIN_GLYPHS } from "@/components/brand/FloatingFileGlyphs";
+import { PasswordField, useCooldown, pluralSeconds } from "@/components/brand/PasswordField";
 import { useAuth } from "@/context/auth";
-import { toast } from "@/hooks/use-toast";
+
+const CAPTIONS = [
+  "Drop a file. Beam it to any device on your network.",
+  "S3-compatible API for your scripts and CI.",
+  "Password-protected, expiring share links.",
+];
+
+type FormError =
+  | { kind: "message"; text: string }
+  | { kind: "rate_limited"; seconds: number }
+  | null;
 
 const Login = () => {
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [isValidating, setIsValidating] = useState(false);
-  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<FormError>(null);
+  const [lockedUntil, setLockedUntil] = useState<number | null>(null);
+  const remaining = useCooldown(lockedUntil);
+  const locked = remaining > 0;
   const { login } = useAuth();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
+    if (locked || submitting) return;
 
-    if (!password.trim()) {
-      setError("Password is required");
+    if (!password) {
+      setError({ kind: "message", text: "Enter the server password to continue." });
       return;
     }
 
-    setIsValidating(true);
+    setError(null);
+    setSubmitting(true);
+    const result = await login(password);
+    setSubmitting(false);
 
-    try {
-      const success = await login(password);
-
-      if (success) {
-        toast({
-          title: "Access Granted",
-          description: "Welcome to BeamDrop",
-        });
-      } else {
-        setError("Invalid password. Please try again.");
-        toast({
-          title: "Access Denied",
-          description: "Invalid password",
-          variant: "destructive",
-        });
-      }
-    } catch (err) {
-      setError("Authentication failed. Please try again.");
-      toast({
-        title: "Error",
-        description: "Authentication failed",
-        variant: "destructive",
-      });
-    } finally {
-      setIsValidating(false);
+    switch (result.status) {
+      case "ok":
+        return;
+      case "invalid":
+        setError({ kind: "message", text: "That password didn't match. Try again." });
+        break;
+      case "rate_limited":
+        setLockedUntil(Date.now() + result.retryAfter * 1000);
+        setError({ kind: "rate_limited", seconds: result.retryAfter });
+        break;
+      case "network":
+        setError({ kind: "message", text: "Couldn't reach the server. Check your connection and try again." });
+        break;
+      default:
+        setError({ kind: "message", text: "Something went wrong on the server. Try again in a moment." });
     }
   };
 
+  // The lockout message is only shown while the cooldown is running.
+  const visibleError = error?.kind === "rate_limited" && !locked ? null : error;
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-background to-muted/20 p-4">
-      {/* Background decoration */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-primary/5 rounded-full blur-3xl animate-pulse" />
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-accent/5 rounded-full blur-3xl animate-pulse delay-1000" />
-      </div>
+    <div className="min-h-dvh bg-background p-3 lg:grid lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:gap-4 lg:p-4">
+      {/* Brand panel: short banner on mobile, tall inset card on desktop */}
+      <MeshPanel
+        glyphs={LOGIN_GLYPHS}
+        className="h-40 sm:h-52 lg:sticky lg:top-4 lg:h-[calc(100dvh-2rem)] lg:min-h-[560px]"
+      >
+        <div className="flex h-full flex-col justify-end p-5 sm:p-7 lg:p-9">
+          <CaptionCarousel captions={CAPTIONS} className="hidden lg:flex" />
+        </div>
+      </MeshPanel>
 
-      <div className="relative w-full max-w-md animate-fade-in">
-        {/* Logo and branding */}
-        <div className="text-center mb-8 animate-slide-up">
-          {/* <div className="inline-flex items-center justify-center mb-4">
-                        <div className="relative">
-                            <div className="absolute inset-0 bg-primary/20 blur-2xl rounded-full animate-pulse" />
-                            <div className="relative bg-gradient-to-br from-primary to-primary/80 p-5 rounded-3xl border-2 border-primary/30 shadow-2xl">
-                                <Zap className="w-12 h-12 text-primary-foreground" />
-                            </div>
-                        </div>
-                    </div> */}
-          <h1 className="text-4xl font-bold font-mono uppercase tracking-wider text-foreground mb-2">
-            <span className="bg-gradient-to-r from-primary via-accent to-primary bg-clip-text text-transparent">
-              BeamDrop
-            </span>
+      {/* Form */}
+      <main className="flex items-center justify-center px-3 py-10 sm:px-6 lg:py-6">
+        <div className="w-full max-w-[22rem] animate-rise-in">
+          <Logo markClassName="size-8" wordmarkClassName="text-[1.3125rem]" />
+
+          <h1 className="mt-10 font-display text-3xl font-semibold tracking-[-0.03em] text-foreground">
+            Sign in to your drop
           </h1>
-          <p className="text-muted-foreground font-mono text-sm uppercase tracking-wide">
-            Secure File Transfer
+          <p className="mt-2 text-sm text-muted-foreground">
+            This server is password-protected. Use the password set by whoever runs it.
           </p>
-        </div>
 
-        {/* Login card */}
-        <div className="bg-card border-2 border-border rounded-2xl p-8 shadow-2xl animate-scale-in">
-          {/* Header */}
-          <div className="text-center mb-8">
-            <div className="mx-auto mb-4 animate-scale-in">
-              <div className="relative inline-block">
-                <div className="absolute inset-0 bg-primary/20 blur-xl rounded-full animate-pulse" />
-                <div className="relative bg-gradient-to-br from-primary to-primary/80 p-4 rounded-2xl border-2 border-primary/30 shadow-lg">
-                  <Shield className="w-8 h-8 text-primary-foreground animate-pulse" />
-                </div>
-              </div>
-            </div>
+          <form onSubmit={handleSubmit} className="mt-8 space-y-4" noValidate>
+            <PasswordField
+              id="login-password"
+              value={password}
+              onChange={(v) => {
+                setPassword(v);
+                if (error?.kind === "message") setError(null);
+              }}
+              disabled={submitting}
+              autoFocus
+              invalid={visibleError?.kind === "message"}
+              describedBy={visibleError ? "login-error" : undefined}
+            />
 
-            <h2 className="text-2xl font-bold font-mono uppercase tracking-wide text-foreground">
-              <span className="bg-gradient-to-r from-primary to-accent bg-clip-text text-transparent">
-                Secure Access
-              </span>
-            </h2>
-
-            <p className="text-muted-foreground font-mono text-sm mt-2 uppercase tracking-wide">
-              Enter password to continue
-            </p>
-          </div>
-
-          {/* Login form */}
-          <form onSubmit={handleSubmit} className="space-y-6">
-            <div className="space-y-3">
-              <Label
-                htmlFor="password"
-                className="text-sm font-mono uppercase tracking-wide text-foreground flex items-center gap-2"
+            {visibleError && (
+              <p
+                id="login-error"
+                role="alert"
+                className="flex items-start gap-2 text-sm text-destructive animate-fade-in"
               >
-                <KeyRound className="w-4 h-4 text-primary" />
-                Password
-              </Label>
-
-              <div className="relative group">
-                <Input
-                  id="password"
-                  type={showPassword ? "text" : "password"}
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value);
-                    setError("");
-                  }}
-                  placeholder="Enter your password..."
-                  className="pr-12 font-mono border-2 transition-all duration-300 focus:border-primary focus:shadow-lg focus:shadow-primary/20 h-12 text-base"
-                  disabled={isValidating}
-                  autoFocus
-                />
-
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="absolute right-1 top-1/2 -translate-y-1/2 h-10 w-10 p-0 hover:bg-muted transition-smooth"
-                  onClick={() => setShowPassword(!showPassword)}
-                  disabled={isValidating}
-                >
-                  {showPassword ? (
-                    <EyeOff className="w-5 h-5 text-muted-foreground" />
-                  ) : (
-                    <Eye className="w-5 h-5 text-muted-foreground" />
-                  )}
-                </Button>
-              </div>
-
-              {/* Error message */}
-              {error && (
-                <div className="flex items-center gap-2 text-destructive animate-fade-in">
-                  <AlertCircle className="w-4 h-4" />
-                  <span className="text-sm font-mono">{error}</span>
-                </div>
-              )}
-            </div>
-
-            <Button
-              type="submit"
-              disabled={isValidating || !password.trim()}
-              className="w-full h-12 font-mono uppercase text-base transition-smooth hover:scale-[1.02] relative overflow-hidden group bg-primary hover:bg-primary/90"
-            >
-              {isValidating ? (
-                <>
-                  <div className="absolute inset-0 bg-gradient-to-r from-primary/0 via-white/20 to-primary/0 animate-shimmer" />
-                  <span className="flex items-center gap-2">
-                    <div className="w-5 h-5 border-2 border-primary-foreground/30 border-t-primary-foreground rounded-full animate-spin" />
-                    Validating...
+                <CircleAlert size={16} className="mt-0.5 shrink-0" />
+                {visibleError.kind === "rate_limited" ? (
+                  <span>
+                    Too many attempts.{" "}
+                    <span aria-hidden="true">
+                      Try again in <span className="tabular-nums">{remaining}</span>{" "}
+                      {remaining === 1 ? "second" : "seconds"}.
+                    </span>
+                    <span className="sr-only">Try again in {pluralSeconds(visibleError.seconds)}.</span>
                   </span>
-                </>
-              ) : (
-                <>
-                  <Lock className="w-5 h-5 mr-2 group-hover:animate-pulse" />
-                  Authenticate
-                </>
-              )}
-            </Button>
+                ) : (
+                  <span>{visibleError.text}</span>
+                )}
+              </p>
+            )}
+
+            <AnimateIcon animateOnHover asChild>
+              <Button type="submit" size="lg" className="w-full" disabled={submitting || locked}>
+                {submitting ? (
+                  <>
+                    <LoaderCircle size={16} className="animate-spin" />
+                    Signing in…
+                  </>
+                ) : locked ? (
+                  <span>
+                    Try again in <span className="tabular-nums">{remaining}s</span>
+                  </span>
+                ) : (
+                  <>
+                    Sign in
+                    <ArrowRight size={16} />
+                  </>
+                )}
+              </Button>
+            </AnimateIcon>
           </form>
-
-          {/* Security indicator */}
-          <div className="flex items-center justify-center gap-2 pt-6 mt-6 border-t border-border/50 animate-fade-in">
-            <div className="w-2 h-2 rounded-full bg-accent animate-pulse" />
-            <span className="text-xs font-mono text-muted-foreground uppercase tracking-wide">
-              End-to-End Protected
-            </span>
-          </div>
         </div>
-
-        {/* Footer */}
-        <div className="text-center mt-6 animate-fade-in">
-          <p className="text-xs font-mono text-muted-foreground uppercase tracking-wide">
-            Protected by BeamDrop Security
-          </p>
-        </div>
-      </div>
+      </main>
     </div>
   );
 };

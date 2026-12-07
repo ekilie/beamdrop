@@ -1,351 +1,388 @@
-import { useState, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
-import { Upload, FileText, X, Target, Trash2 } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { ActionIcon } from "@/components/icons/actions";
+import { LabeledProgressIndicator } from "@/components/watermelon/labeled-progress-indicator";
+import { cn, describeHttpError, formatBytes, getFileIcon, getFileTone } from "@/lib/utils";
+import { displayPath } from "@/lib/filePath";
+
+/* ------------------------------------------------------------------ */
+/* Upload transport                                                    */
+/* ------------------------------------------------------------------ */
+
+export interface UploadResult {
+  ok: boolean;
+  status: number;
+  message: string;
+}
+
+/**
+ * Uploads one file to POST /upload (multipart field `file`) into `currentPath`
+ * (sent as the `path` form field), reporting progress 0–100. Never rejects:
+ * failures resolve with `ok: false` and a human message (413 → size limit,
+ * 429 → rate limited, honouring Retry-After).
+ */
+export function uploadFileXHR(
+  file: File,
+  currentPath: string,
+  onProgress?: (pct: number) => void,
+  fileName?: string,
+): { promise: Promise<UploadResult>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise<UploadResult>((resolve) => {
+    const formData = new FormData();
+    if (fileName) formData.append("file", file, fileName);
+    else formData.append("file", file);
+    if (currentPath && currentPath !== ".") {
+      formData.append("path", currentPath);
+    }
+
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable) onProgress?.((e.loaded / e.total) * 100);
+    });
+
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* non-JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ ok: true, status: xhr.status, message: "Uploaded" });
+      } else {
+        resolve({
+          ok: false,
+          status: xhr.status,
+          message: describeHttpError(xhr.status, body, "Upload failed.", xhr.getResponseHeader("Retry-After")),
+        });
+      }
+    };
+    xhr.onerror = () =>
+      resolve({
+        ok: false,
+        status: 0,
+        message: "Connection dropped. The file may exceed the server's size limit.",
+      });
+    xhr.onabort = () => resolve({ ok: false, status: 0, message: "Cancelled." });
+
+    xhr.open("POST", "/upload");
+    xhr.send(formData);
+  });
+  return { promise, abort: () => xhr.abort() };
+}
+
+/* ------------------------------------------------------------------ */
+/* Drop area                                                           */
+/* ------------------------------------------------------------------ */
+
+interface UploadDropAreaProps {
+  onFiles: (files: File[]) => void;
+  multiple?: boolean;
+  disabled?: boolean;
+  title?: string;
+  hint?: React.ReactNode;
+  className?: string;
+}
+
+/** Dashed, sunken, dotted drop target with a click-to-browse input. */
+export function UploadDropArea({ onFiles, multiple = true, disabled, title, hint, className }: UploadDropAreaProps) {
+  const [isDragging, setIsDragging] = useState(false);
+  const depth = useRef(0);
+
+  const take = (list: FileList | null) => {
+    const files = Array.from(list ?? []);
+    if (files.length) onFiles(multiple ? files : files.slice(0, 1));
+  };
+
+  return (
+    <label
+      onDragEnter={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        depth.current += 1;
+        setIsDragging(true);
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        depth.current = Math.max(0, depth.current - 1);
+        if (depth.current === 0) setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        depth.current = 0;
+        setIsDragging(false);
+        if (!disabled) take(e.dataTransfer.files);
+      }}
+      className={cn(
+        "dot-grid group relative flex cursor-pointer flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border-strong bg-sunken px-6 py-8 text-center transition-colors duration-150 ease-smooth",
+        "focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background",
+        "hover:border-primary/60",
+        isDragging && "border-primary bg-primary-soft/60",
+        disabled && "pointer-events-none opacity-60",
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          "grid size-11 place-items-center rounded-md border border-border bg-card text-muted-foreground shadow-subtle transition-colors duration-150",
+          isDragging ? "border-primary/40 text-primary" : "group-hover:text-foreground",
+        )}
+      >
+        <ActionIcon.upload size={22} animate={isDragging} loop={isDragging} />
+      </span>
+      <span className="space-y-1">
+        <span className="block text-sm font-medium text-foreground">
+          {isDragging ? "Release to add files" : (title ?? "Drop files here or click to browse")}
+        </span>
+        {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+      </span>
+      <input
+        type="file"
+        multiple={multiple}
+        disabled={disabled}
+        className="sr-only"
+        onChange={(e) => {
+          take(e.target.files);
+          e.target.value = "";
+        }}
+      />
+    </label>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Upload row                                                          */
+/* ------------------------------------------------------------------ */
+
+export type UploadStatus = "pending" | "uploading" | "success" | "error";
+
+const STATUS_BADGE: Record<UploadStatus, { label: string; variant: "outline" | "info" | "success" | "destructive" }> = {
+  pending: { label: "Queued", variant: "outline" },
+  uploading: { label: "Uploading", variant: "info" },
+  success: { label: "Done", variant: "success" },
+  error: { label: "Failed", variant: "destructive" },
+};
+
+interface UploadRowProps {
+  file: File;
+  status: UploadStatus;
+  progress: number;
+  error?: string;
+  onRemove?: () => void;
+  onRetry?: () => void;
+}
+
+export function UploadRow({ file, status, progress, error, onRemove, onRetry }: UploadRowProps) {
+  const badge = STATUS_BADGE[status];
+  const pct = status === "success" ? 100 : Math.round(progress);
+  return (
+    <li className="rounded-md border border-border bg-card px-3 py-2.5">
+      <div className="flex items-center gap-3">
+        <span className={cn("grid size-8 shrink-0 place-items-center rounded-md", getFileTone(file.name).tile)}>
+          {getFileIcon(file.name, "size-4 text-current")}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm text-foreground" title={file.name}>
+            {file.name}
+          </p>
+          <p className="font-mono text-2xs text-muted-foreground">{formatBytes(file.size)}</p>
+        </div>
+        <Badge variant={badge.variant}>{badge.label}</Badge>
+        {status === "error" && onRetry && (
+          <Button variant="ghost" size="icon-sm" onClick={onRetry} aria-label={`Retry ${file.name}`} title="Retry">
+            <RotateCcw strokeWidth={1.75} />
+          </Button>
+        )}
+        {onRemove && status !== "uploading" && (
+          <Button variant="ghost" size="icon-sm" onClick={onRemove} aria-label={`Remove ${file.name}`} title="Remove">
+            <X strokeWidth={1.75} />
+          </Button>
+        )}
+      </div>
+      {status === "uploading" && (
+        <div className="mt-2">
+          <LabeledProgressIndicator
+            labels={[`${formatBytes((file.size * pct) / 100)} of ${formatBytes(file.size)}`]}
+            progress={`${pct}%`}
+          />
+        </div>
+      )}
+      {status === "error" && error && (
+        <p className="mt-1.5 text-xs text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Multi-file upload module                                            */
+/* ------------------------------------------------------------------ */
 
 interface FileUploadModuleProps {
-  onUploadSuccess: () => void;
+  onUploadSuccess: (count: number) => void;
   currentPath?: string;
   className?: string;
+  /** Files to enqueue when this array identity changes (e.g. a page-level drop). */
+  initialFiles?: File[];
+  /** Start uploading `initialFiles` immediately. */
+  autoStart?: boolean;
+  /** Reports whether an upload is in flight (lets a dialog block closing). */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 interface UploadFile {
   file: File;
   id: string;
   progress: number;
-  status: "pending" | "uploading" | "success" | "error";
+  status: UploadStatus;
   error?: string;
 }
+
+const CONCURRENCY = 2;
+const newId = () => Math.random().toString(36).slice(2, 10);
 
 export const FileUploadModule = ({
   onUploadSuccess,
   currentPath = ".",
   className,
+  initialFiles,
+  autoStart = false,
+  onBusyChange,
 }: FileUploadModuleProps) => {
-  const [isDragging, setIsDragging] = useState(false);
   const [uploadFiles, setUploadFiles] = useState<UploadFile[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const queueRef = useRef<UploadFile[]>([]);
+  queueRef.current = uploadFiles;
+  const successRef = useRef(onUploadSuccess);
+  successRef.current = onUploadSuccess;
 
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(true);
+  useEffect(() => onBusyChange?.(isUploading), [isUploading, onBusyChange]);
+
+  const patch = (id: string, p: Partial<UploadFile>) =>
+    setUploadFiles((prev) => prev.map((f) => (f.id === id ? { ...f, ...p } : f)));
+
+  const addFiles = useCallback((files: File[]): UploadFile[] => {
+    const items = files.map((file) => ({ file, id: newId(), progress: 0, status: "pending" as const }));
+    setUploadFiles((prev) => [...prev, ...items]);
+    return items;
   }, []);
 
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-  }, []);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-
-    const files = Array.from(e.dataTransfer.files);
-    addFiles(files);
-  }, []);
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    addFiles(files);
-  };
-
-  const addFiles = (files: File[]) => {
-    const newUploadFiles: UploadFile[] = files.map((file) => ({
-      file,
-      id: Math.random().toString(36).substring(7),
-      progress: 0,
-      status: "pending" as const,
-    }));
-
-    setUploadFiles((prev) => [...prev, ...newUploadFiles]);
-  };
-
-  const removeFile = (id: string) => {
-    setUploadFiles((prev) => prev.filter((f) => f.id !== id));
-  };
-
-  const uploadAllFiles = async () => {
-    if (uploadFiles.length === 0) return;
-
-    setIsUploading(true);
-
-    const uploadPromises = uploadFiles
-      .filter((f) => f.status === "pending")
-      .map((uploadFileItem) => uploadSingleFile(uploadFileItem));
-
-    await Promise.all(uploadPromises);
-
-    setIsUploading(false);
-
-    // Check if all uploads were successful
-    const allSuccessful = uploadFiles.every((f) => f.status === "success");
-    if (allSuccessful) {
-      onUploadSuccess();
-      setUploadFiles([]);
-    }
-  };
-
-  const uploadSingleFile = async (uploadFileItem: UploadFile) => {
-    const { file, id } = uploadFileItem;
-
-    // Update status to uploading
-    setUploadFiles((prev) =>
-      prev.map((f) =>
-        f.id === id ? { ...f, status: "uploading" as const } : f,
-      ),
-    );
-
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-      if (currentPath !== ".") {
-        formData.append("path", currentPath);
-      }
-
-      const xhr = new XMLHttpRequest();
-
-      xhr.upload.addEventListener("progress", (e) => {
-        if (e.lengthComputable) {
-          const progress = (e.loaded / e.total) * 100;
-          setUploadFiles((prev) =>
-            prev.map((f) => (f.id === id ? { ...f, progress } : f)),
-          );
-        }
-      });
-
-      return new Promise<void>((resolve, reject) => {
-        xhr.onload = () => {
-          if (xhr.status === 200) {
-            setUploadFiles((prev) =>
-              prev.map((f) =>
-                f.id === id
-                  ? { ...f, status: "success" as const, progress: 100 }
-                  : f,
-              ),
-            );
-            resolve();
+  const runUploads = useCallback(
+    async (items: UploadFile[]) => {
+      if (items.length === 0) return;
+      setIsUploading(true);
+      let succeeded = 0;
+      let next = 0;
+      const worker = async () => {
+        while (next < items.length) {
+          const item = items[next++];
+          patch(item.id, { status: "uploading", progress: 0, error: undefined });
+          const { promise } = uploadFileXHR(item.file, currentPath, (progress) => patch(item.id, { progress }));
+          const result = await promise;
+          if (result.ok) {
+            succeeded++;
+            patch(item.id, { status: "success", progress: 100 });
           } else {
-            let errorMessage = "Upload failed";
-            try {
-              const error = JSON.parse(xhr.responseText);
-              errorMessage = error.error || errorMessage;
-            } catch (e) {
-              // Use default error message
-            }
-
-            setUploadFiles((prev) =>
-              prev.map((f) =>
-                f.id === id
-                  ? { ...f, status: "error" as const, error: errorMessage }
-                  : f,
-              ),
-            );
-            reject(new Error(errorMessage));
+            patch(item.id, { status: "error", error: result.message });
           }
-        };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
+      setIsUploading(false);
 
-        xhr.onerror = () => {
-          setUploadFiles((prev) =>
-            prev.map((f) =>
-              f.id === id
-                ? { ...f, status: "error" as const, error: "Network error" }
-                : f,
-            ),
-          );
-          reject(new Error("Network error"));
-        };
+      if (succeeded > 0) successRef.current(succeeded);
+      // Drop finished rows once everything in this batch succeeded.
+      if (succeeded === items.length) {
+        const done = new Set(items.map((i) => i.id));
+        setUploadFiles((prev) => prev.filter((f) => !done.has(f.id)));
+      }
+    },
+    [currentPath],
+  );
 
-        xhr.open("POST", "/upload");
-        xhr.send(formData);
-      });
-    } catch (error) {
-      setUploadFiles((prev) =>
-        prev.map((f) =>
-          f.id === id
-            ? { ...f, status: "error" as const, error: "Upload failed" }
-            : f,
-        ),
-      );
-    }
-  };
+  // Enqueue files handed in from outside (page drop).
+  const seenInitial = useRef<File[] | undefined>(undefined);
+  useEffect(() => {
+    if (!initialFiles || initialFiles.length === 0 || seenInitial.current === initialFiles) return;
+    seenInitial.current = initialFiles;
+    const items = addFiles(initialFiles);
+    if (autoStart) void runUploads(items);
+  }, [initialFiles, autoStart, addFiles, runUploads]);
 
-  const clearCompleted = () => {
-    setUploadFiles((prev) => prev.filter((f) => f.status !== "success"));
-  };
+  const pending = uploadFiles.filter((f) => f.status === "pending");
+  const hasDone = uploadFiles.some((f) => f.status === "success");
 
-  const clearAll = () => {
-    setUploadFiles([]);
-  };
-
-  const getStatusColor = (status: UploadFile["status"]) => {
-    switch (status) {
-      case "success":
-        return "text-green-600";
-      case "error":
-        return "text-destructive";
-      case "uploading":
-        return "text-primary";
-      default:
-        return "text-muted-foreground";
-    }
+  const retry = (id: string) => {
+    const item = queueRef.current.find((f) => f.id === id);
+    if (item) void runUploads([{ ...item, status: "pending", progress: 0 }]);
   };
 
   return (
-    <div className={cn("space-y-6", className)}>
-      {/* Drop Zone */}
-      <div
-        className={cn(
-          "relative border-2 border-dashed rounded p-8 text-center transition-smooth bg-background",
-          isDragging
-            ? "border-primary bg-primary/5"
-            : "border-border hover:border-primary",
-        )}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-      >
-        <div className="space-y-4">
-          <div className="mx-auto w-16 h-16 bg-accent border-2 border-foreground/20 rounded flex items-center justify-center">
-            <Target className="w-8 h-8 text-accent-foreground" />
-          </div>
+    <div className={cn("space-y-4", className)}>
+      <UploadDropArea
+        onFiles={addFiles}
+        hint={
+          <>
+            Uploading to <span className="font-mono text-foreground">{displayPath(currentPath)}</span>
+          </>
+        }
+      />
 
-          <div>
-            <h3 className="text-lg font-bold font-mono uppercase tracking-wide text-foreground">
-              {isDragging ? "DROP FILES HERE" : "FILE UPLOAD ZONE"}
-            </h3>
-            <p className="text-muted-foreground font-mono text-sm">
-              DRAG MULTIPLE FILES HERE OR CLICK TO SELECT
-            </p>
-            {currentPath !== "." && (
-              <Badge variant="outline" className="mt-2 font-mono text-xs">
-                Uploading to: {currentPath}
-              </Badge>
-            )}
-          </div>
-
-          <input
-            type="file"
-            multiple
-            onChange={handleFileSelect}
-            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-          />
-        </div>
-      </div>
-
-      {/* File List */}
       {uploadFiles.length > 0 && (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-            <h4 className="font-mono font-bold uppercase tracking-wide text-foreground text-sm">
-              Upload Queue ({uploadFiles.length})
+        <section className="space-y-2" aria-label="Upload queue">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-sm font-semibold text-foreground">
+              Queue <span className="tabular-nums">· {uploadFiles.length}</span>
             </h4>
-            <div className="flex gap-2 flex-shrink-0">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={clearCompleted}
-                disabled={!uploadFiles.some((f) => f.status === "success")}
-              >
-                Clear Completed
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={clearAll}
-                disabled={isUploading}
-              >
-                <Trash2 className="w-4 h-4 mr-2" />
-                Clear All
-              </Button>
+            <div className="flex gap-1">
+              {hasDone && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setUploadFiles((prev) => prev.filter((f) => f.status !== "success"))}
+                >
+                  Clear finished
+                </Button>
+              )}
+              {!isUploading && (
+                <Button variant="ghost" size="sm" onClick={() => setUploadFiles([])}>
+                  Clear all
+                </Button>
+              )}
             </div>
           </div>
 
-          <div className="space-y-2 max-h-64 overflow-auto">
-            {uploadFiles.map((uploadFile) => (
-              <div
-                key={uploadFile.id}
-                className="bg-secondary border border-border rounded p-3"
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div className="bg-primary p-1.5 rounded border border-primary">
-                      <FileText className="w-3 h-3 text-primary-foreground" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="font-mono text-sm text-foreground truncate">
-                        {uploadFile.file.name}
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <p className="text-xs text-muted-foreground font-mono">
-                          {(uploadFile.file.size / 1024 / 1024).toFixed(2)} MB
-                        </p>
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "font-mono text-xs",
-                            getStatusColor(uploadFile.status),
-                          )}
-                        >
-                          {uploadFile.status.toUpperCase()}
-                        </Badge>
-                      </div>
-                    </div>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => removeFile(uploadFile.id)}
-                    disabled={uploadFile.status === "uploading"}
-                  >
-                    <X className="w-4 h-4" />
-                  </Button>
-                </div>
-
-                {uploadFile.status === "uploading" && (
-                  <div className="space-y-1">
-                    <Progress value={uploadFile.progress} className="h-2" />
-                    <p className="text-xs text-center text-muted-foreground font-mono">
-                      {Math.round(uploadFile.progress)}%
-                    </p>
-                  </div>
-                )}
-
-                {uploadFile.status === "error" && uploadFile.error && (
-                  <p className="text-xs text-destructive font-mono mt-1">
-                    {uploadFile.error}
-                  </p>
-                )}
-              </div>
+          <ul className="scrollbar-thin max-h-72 space-y-1.5 overflow-auto pr-1">
+            {uploadFiles.map((u) => (
+              <UploadRow
+                key={u.id}
+                file={u.file}
+                status={u.status}
+                progress={u.progress}
+                error={u.error}
+                onRemove={() => setUploadFiles((prev) => prev.filter((f) => f.id !== u.id))}
+                onRetry={isUploading ? undefined : () => retry(u.id)}
+              />
             ))}
-          </div>
-        </div>
+          </ul>
+        </section>
       )}
 
-      {/* Upload Button */}
-      {uploadFiles.length > 0 &&
-        !isUploading &&
-        uploadFiles.some((f) => f.status === "pending") && (
-          <Button
-            onClick={uploadAllFiles}
-            variant="utilitarian"
-            className="w-full transition-smooth"
-          >
-            <Upload className="w-4 h-4 mr-2" />
-            UPLOAD {
-              uploadFiles.filter((f) => f.status === "pending").length
-            }{" "}
-            FILE(S)
-          </Button>
-        )}
-
-      {isUploading && (
-        <div className="bg-muted p-4 rounded border border-border text-center">
-          <p className="text-sm font-mono font-bold uppercase tracking-wide text-muted-foreground">
-            UPLOADING FILES...
-          </p>
-        </div>
+      {pending.length > 0 && (
+        <Button onClick={() => void runUploads(pending)} disabled={isUploading} className="w-full">
+          <ActionIcon.upload size={16} />
+          {isUploading ? "Uploading…" : `Upload ${pending.length} ${pending.length === 1 ? "file" : "files"}`}
+        </Button>
       )}
     </div>
   );

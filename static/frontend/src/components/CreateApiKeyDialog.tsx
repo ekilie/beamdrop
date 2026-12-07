@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Key, Copy, Check, AlertTriangle, Eye, EyeOff } from "lucide-react";
+import { useId, useState } from "react";
+import { AnimateIcon } from "@animate-ui/react/icons";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,9 +18,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { toast } from "@/hooks/use-toast";
+import { ActionIcon } from "@/components/icons/actions";
+import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
+import { WarningCallout } from "@/components/management/ManagementKit";
 
 interface CreateApiKeyDialogProps {
   open: boolean;
@@ -34,43 +35,80 @@ interface CreatedKey {
   secretKey: string;
 }
 
-export function CreateApiKeyDialog({
-  open,
-  onOpenChange,
-  onSuccess,
-}: CreateApiKeyDialogProps) {
+const EXPIRATION_OPTIONS = [
+  { value: "never", label: "Never" },
+  { value: "86400", label: "1 day" },
+  { value: "604800", label: "7 days" },
+  { value: "2592000", label: "30 days" },
+  { value: "7776000", label: "90 days" },
+  { value: "31536000", label: "1 year" },
+];
+
+const PERMISSION_OPTIONS = [
+  { value: "read,write", label: "Read and write" },
+  { value: "read", label: "Read only" },
+  { value: "write", label: "Write only" },
+];
+
+function CredentialField({
+  label,
+  value,
+  masked,
+  onToggleMask,
+}: {
+  label: string;
+  value: string;
+  masked?: boolean;
+  onToggleMask?: () => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <p className="text-sm font-medium text-foreground">{label}</p>
+      <div className="flex items-center gap-2">
+        <code
+          className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-sunken px-3 py-2 font-mono text-xs"
+          aria-label={label}
+        >
+          {masked ? "•".repeat(Math.min(value.length, 40)) : value}
+        </code>
+        {onToggleMask && (
+          <AnimateIcon animateOnHover asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={masked ? `Reveal ${label.toLowerCase()}` : `Hide ${label.toLowerCase()}`}
+              aria-pressed={!masked}
+              title={masked ? "Reveal" : "Hide"}
+              onClick={onToggleMask}
+            >
+              <ActionIcon.preview size={16} />
+            </Button>
+          </AnimateIcon>
+        )}
+        <CopyConfirmButton value={value} label={`Copy ${label.toLowerCase()}`} iconOnly size="icon" />
+      </div>
+    </div>
+  );
+}
+
+export function CreateApiKeyDialog({ open, onOpenChange, onSuccess }: CreateApiKeyDialogProps) {
+  const uid = useId();
   const [name, setName] = useState("");
   const [permissions, setPermissions] = useState("read,write");
   const [bucketScope, setBucketScope] = useState("");
-  const [expiresIn, setExpiresIn] = useState<string>("never");
+  const [expiresIn, setExpiresIn] = useState("never");
   const [isCreating, setIsCreating] = useState(false);
   const [createdKey, setCreatedKey] = useState<CreatedKey | null>(null);
   const [showSecret, setShowSecret] = useState(false);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const handleCreate = async () => {
-    if (!name.trim()) {
-      toast({
-        title: "Error",
-        description: "Please enter a name for the API key",
-        variant: "destructive",
-      });
-      return;
-    }
-
+    if (!name.trim()) return;
     setIsCreating(true);
     try {
-      const body: Record<string, unknown> = { name: name.trim() };
-      body.permissions = permissions;
-
-      if (bucketScope.trim()) {
-        body.bucketScope = bucketScope.trim();
-      }
-
-      if (expiresIn !== "never") {
-        const seconds = parseInt(expiresIn, 10);
-        body.expiresIn = seconds;
-      }
+      const body: Record<string, unknown> = { name: name.trim(), permissions };
+      if (bucketScope.trim()) body.bucketScope = bucketScope.trim();
+      if (expiresIn !== "never") body.expiresIn = parseInt(expiresIn, 10);
 
       const response = await fetch("/api/v1/keys", {
         method: "POST",
@@ -78,30 +116,17 @@ export function CreateApiKeyDialog({
         body: JSON.stringify(body),
       });
 
-      if (response.ok) {
-        const data = await response.json();
-        setCreatedKey({
-          name: data.name,
-          accessKeyId: data.accessKeyId,
-          secretKey: data.secretKey,
-        });
-        toast({
-          title: "API Key Created",
-          description: "Make sure to copy your secret key now!",
-        });
-        onSuccess();
-      } else {
-        const error = await response.json();
-        toast({
-          title: "Error",
-          description: error.error?.message || "Failed to create API key",
-          variant: "destructive",
-        });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.error?.message || "Couldn't create API key");
       }
-    } catch {
+      const data = await response.json();
+      setCreatedKey({ name: data.name, accessKeyId: data.accessKeyId, secretKey: data.secretKey });
+      onSuccess();
+    } catch (err) {
       toast({
-        title: "Error",
-        description: "Failed to create API key",
+        title: "Couldn't create API key",
+        description: err instanceof Error ? err.message : "Try again.",
         variant: "destructive",
       });
     } finally {
@@ -109,261 +134,147 @@ export function CreateApiKeyDialog({
     }
   };
 
-  const handleCopy = async (text: string, field: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedField(field);
-      setTimeout(() => setCopiedField(null), 2000);
-      toast({
-        title: "Copied",
-        description: `${field} copied to clipboard`,
-      });
-    } catch {
-      toast({
-        title: "Error",
-        description: "Failed to copy to clipboard",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const handleClose = () => {
+  const reset = () => {
     setName("");
     setPermissions("read,write");
     setBucketScope("");
     setExpiresIn("never");
     setCreatedKey(null);
     setShowSecret(false);
-    onOpenChange(false);
   };
 
-  const expirationOptions = [
-    { value: "never", label: "Never expires" },
-    { value: "86400", label: "1 day" },
-    { value: "604800", label: "7 days" },
-    { value: "2592000", label: "30 days" },
-    { value: "7776000", label: "90 days" },
-    { value: "31536000", label: "1 year" },
-  ];
+  const handleOpenChange = (next: boolean) => {
+    if (!next) reset();
+    onOpenChange(next);
+  };
 
-  const permissionOptions = [
-    { value: "read,write", label: "Read + Write (Full Access)" },
-    { value: "read", label: "Read Only" },
-    { value: "write", label: "Write Only" },
-  ];
+  // While the secret is on screen, only an explicit "Done" closes the dialog.
+  const guardSecret = (e: Event) => {
+    if (createdKey) e.preventDefault();
+  };
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-[500px] max-h-[85vh] overflow-y-auto">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
+        onInteractOutside={guardSecret}
+        onEscapeKeyDown={guardSecret}
+      >
         <DialogHeader>
-          <DialogTitle className="font-mono uppercase flex items-center gap-2">
-            <Key className="w-5 h-5" />
-            {createdKey ? "API Key Created" : "Create API Key"}
-          </DialogTitle>
-          <DialogDescription className="font-mono text-xs">
+          <DialogTitle>{createdKey ? "API key created" : "Create API key"}</DialogTitle>
+          <DialogDescription>
             {createdKey
-              ? "Save your credentials now. The secret key will not be shown again."
-              : "Create a new API key for S3-compatible storage access."}
+              ? "Copy the secret key now and store it somewhere safe."
+              : "Grants access to the S3-compatible API."}
           </DialogDescription>
         </DialogHeader>
 
         {createdKey ? (
-          <div className="space-y-4">
-            {/* Warning Banner */}
-            <Card className="p-4 bg-yellow-500/10 border-yellow-500/20">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-yellow-500 flex-shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-sm font-medium text-yellow-600 dark:text-yellow-400">
-                    Save your secret key now!
-                  </p>
-                  <p className="text-xs text-yellow-600/80 dark:text-yellow-400/80 mt-1">
-                    This is the only time you'll see this secret key. Copy it
-                    and store it securely.
-                  </p>
-                </div>
-              </div>
-            </Card>
+          <div className="space-y-5">
+            <WarningCallout title="This secret is shown only once">
+              Beamdrop doesn't store it in a readable form. If you lose it, revoke this key and create a new one.
+            </WarningCallout>
 
-            {/* Key Details */}
             <div className="space-y-4">
-              <div className="space-y-2">
-                <Label className="font-mono text-xs uppercase">Name</Label>
-                <div className="flex items-center justify-between p-3 bg-muted rounded-lg">
-                  <span className="font-mono text-sm">{createdKey.name}</span>
-                  <Badge
-                    variant="secondary"
-                    className="font-mono text-xs bg-green-500/10 text-green-600"
-                  >
-                    Active
-                  </Badge>
-                </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="text-sm font-medium text-foreground">Name</p>
+                <p className="truncate text-sm">{createdKey.name}</p>
               </div>
-
-              <div className="space-y-2">
-                <Label className="font-mono text-xs uppercase">
-                  Access Key ID
-                </Label>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 p-3 bg-muted rounded-lg font-mono text-sm break-all">
-                    {createdKey.accessKeyId}
-                  </code>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() =>
-                      handleCopy(createdKey.accessKeyId, "Access Key ID")
-                    }
-                  >
-                    {copiedField === "Access Key ID" ? (
-                      <Check className="w-4 h-4 text-green-500" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </Button>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="font-mono text-xs uppercase">
-                  Secret Key
-                </Label>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 p-3 bg-muted rounded-lg font-mono text-sm break-all">
-                    {showSecret ? createdKey.secretKey : "•".repeat(40)}
-                  </code>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() => setShowSecret(!showSecret)}
-                  >
-                    {showSecret ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() =>
-                      handleCopy(createdKey.secretKey, "Secret Key")
-                    }
-                  >
-                    {copiedField === "Secret Key" ? (
-                      <Check className="w-4 h-4 text-green-500" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </Button>
-                </div>
-              </div>
+              <CredentialField label="Access key ID" value={createdKey.accessKeyId} />
+              <CredentialField
+                label="Secret key"
+                value={createdKey.secretKey}
+                masked={!showSecret}
+                onToggleMask={() => setShowSecret((v) => !v)}
+              />
             </div>
 
             <DialogFooter>
-              <Button
-                onClick={handleClose}
-                className="w-full font-mono uppercase text-xs"
-              >
-                Done
+              <Button type="button" onClick={() => handleOpenChange(false)}>
+                I've saved the secret
               </Button>
             </DialogFooter>
           </div>
         ) : (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="name" className="font-mono text-xs uppercase">
-                Key Name *
-              </Label>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreate();
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor={`${uid}-name`}>Name</Label>
               <Input
-                id="name"
+                id={`${uid}-name`}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., CI Pipeline, Mobile App"
-                className="font-mono"
+                placeholder="CI pipeline"
+                autoComplete="off"
+                autoFocus
+                required
               />
-              <p className="text-xs text-muted-foreground font-mono">
-                A descriptive name to identify this key
-              </p>
             </div>
 
-            <div className="space-y-2">
-              <Label className="font-mono text-xs uppercase">Permissions</Label>
-              <Select value={permissions} onValueChange={setPermissions}>
-                <SelectTrigger className="font-mono">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {permissionOptions.map((opt) => (
-                    <SelectItem
-                      key={opt.value}
-                      value={opt.value}
-                      className="font-mono"
-                    >
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={`${uid}-perm`}>Permissions</Label>
+                <Select value={permissions} onValueChange={setPermissions}>
+                  <SelectTrigger id={`${uid}-perm`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PERMISSION_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${uid}-exp`}>Expires</Label>
+                <Select value={expiresIn} onValueChange={setExpiresIn}>
+                  <SelectTrigger id={`${uid}-exp`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {EXPIRATION_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
 
-            <div className="space-y-2">
-              <Label
-                htmlFor="bucketScope"
-                className="font-mono text-xs uppercase"
-              >
-                Bucket Scope (Optional)
+            <div className="space-y-1.5">
+              <Label htmlFor={`${uid}-scope`}>
+                Bucket scope <span className="font-normal text-muted-foreground">(optional)</span>
               </Label>
               <Input
-                id="bucketScope"
+                id={`${uid}-scope`}
                 value={bucketScope}
                 onChange={(e) => setBucketScope(e.target.value)}
-                placeholder="e.g., my-bucket"
+                placeholder="All buckets"
+                autoComplete="off"
                 className="font-mono"
               />
-              <p className="text-xs text-muted-foreground font-mono">
-                Limit this key to a specific bucket. Leave empty for all
-                buckets.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <Label className="font-mono text-xs uppercase">Expiration</Label>
-              <Select value={expiresIn} onValueChange={setExpiresIn}>
-                <SelectTrigger className="font-mono">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {expirationOptions.map((opt) => (
-                    <SelectItem
-                      key={opt.value}
-                      value={opt.value}
-                      className="font-mono"
-                    >
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
             </div>
 
             <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={handleClose}
-                className="font-mono uppercase text-xs"
-              >
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
-              <Button
-                onClick={handleCreate}
-                disabled={isCreating || !name.trim()}
-                className="font-mono uppercase text-xs"
-              >
-                {isCreating ? "Creating..." : "Create Key"}
-              </Button>
+              <AnimateIcon animateOnHover asChild>
+                <Button type="submit" disabled={isCreating || !name.trim()}>
+                  <ActionIcon.create size={16} />
+                  {isCreating ? "Creating…" : "Create key"}
+                </Button>
+              </AnimateIcon>
             </DialogFooter>
-          </div>
+          </form>
         )}
       </DialogContent>
     </Dialog>

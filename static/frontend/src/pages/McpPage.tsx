@@ -1,16 +1,19 @@
-import { useState, useEffect } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
-  Copy,
-  Check,
-  ExternalLink,
-  Cpu,
-  Wrench,
-  Shield,
-  Zap,
-} from "lucide-react";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { CopyConfirmButton } from "@/components/watermelon/copy-confirm";
+import { ActionIcon, PlaceIcon, StatusIcon } from "@/components/icons/actions";
+import { copyText } from "@/lib/clipboard";
+import { toast } from "@/hooks/use-toast";
 
 interface MCPInfo {
   protocol: string;
@@ -21,45 +24,64 @@ interface MCPInfo {
   methods: string[];
 }
 
+const TOOL_GROUPS: { group: string; tools: { name: string; desc: string }[] }[] = [
+  {
+    group: "Buckets",
+    tools: [
+      { name: "list_buckets", desc: "List all storage buckets" },
+      { name: "create_bucket", desc: "Create a new bucket" },
+      { name: "delete_bucket", desc: "Delete an empty bucket" },
+      { name: "bucket_exists", desc: "Check whether a bucket exists" },
+    ],
+  },
+  {
+    group: "Objects",
+    tools: [
+      { name: "list_objects", desc: "List objects, filtered by prefix and delimiter" },
+      { name: "put_object", desc: "Upload content to a bucket" },
+      { name: "get_object", desc: "Download an object" },
+      { name: "head_object", desc: "Read an object's metadata" },
+      { name: "delete_object", desc: "Delete an object" },
+    ],
+  },
+  {
+    group: "Presigned URLs",
+    tools: [
+      { name: "create_presigned_url", desc: "Create a shareable download URL" },
+      { name: "list_presigned_urls", desc: "List all presigned URLs" },
+      { name: "get_presigned_url", desc: "Read a presigned URL's details" },
+      { name: "delete_presigned_url", desc: "Revoke a presigned URL" },
+    ],
+  },
+  {
+    group: "API keys",
+    tools: [
+      { name: "list_api_keys", desc: "List API keys (secrets are never returned)" },
+      { name: "create_api_key", desc: "Create a new API key" },
+      { name: "delete_api_key", desc: "Delete an API key" },
+    ],
+  },
+];
+
+const TOOL_COUNT = TOOL_GROUPS.reduce((n, g) => n + g.tools.length, 0);
+
 export default function McpPage() {
   const [info, setInfo] = useState<MCPInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const mcpUrl = `${window.location.origin}/api/mcp`;
 
   useEffect(() => {
     fetch("/api/mcp")
       .then((res) => {
-        if (!res.ok) throw new Error(`Failed: ${res.status}`);
+        if (!res.ok) throw new Error(`The server answered ${res.status}`);
         return res.json();
       })
       .then(setInfo)
-      .catch((e) => setError(e.message));
+      .catch((e: Error) => setError(e.message));
   }, []);
 
-  const copyToClipboard = (text: string, field: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedField(field);
-    setTimeout(() => setCopiedField(null), 2000);
-  };
-
-  const CopyButton = ({ text, field }: { text: string; field: string }) => (
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={() => copyToClipboard(text, field)}
-      className="h-7 w-7 p-0"
-    >
-      {copiedField === field ? (
-        <Check className="h-3.5 w-3.5 text-green-500" />
-      ) : (
-        <Copy className="h-3.5 w-3.5" />
-      )}
-    </Button>
-  );
-
-  const claudeConfig = JSON.stringify(
+  const config = JSON.stringify(
     {
       mcpServers: {
         beamdrop: {
@@ -75,194 +97,171 @@ export default function McpPage() {
     2,
   );
 
-  const tools = [
-    { name: "list_buckets", desc: "List all storage buckets" },
-    { name: "create_bucket", desc: "Create a new bucket" },
-    { name: "delete_bucket", desc: "Delete an empty bucket" },
-    { name: "bucket_exists", desc: "Check if a bucket exists" },
-    { name: "list_objects", desc: "List objects with prefix/delimiter" },
-    { name: "put_object", desc: "Upload content to a bucket" },
-    { name: "get_object", desc: "Download an object" },
-    { name: "head_object", desc: "Get object metadata" },
-    { name: "delete_object", desc: "Delete an object" },
-    { name: "create_presigned_url", desc: "Create a shareable download URL" },
-    { name: "list_presigned_urls", desc: "List all presigned URLs" },
-    { name: "get_presigned_url", desc: "Get presigned URL details" },
-    { name: "delete_presigned_url", desc: "Revoke a presigned URL" },
-    { name: "list_api_keys", desc: "List API keys (no secrets)" },
-    { name: "create_api_key", desc: "Create a new API key" },
-    { name: "delete_api_key", desc: "Delete an API key" },
-  ];
+  const copyUrl = async () => {
+    try {
+      await copyText(mcpUrl);
+      toast({ title: "Endpoint URL copied" });
+    } catch {
+      toast({ title: "Couldn't copy", description: "Select the URL and copy it manually.", variant: "destructive" });
+    }
+  };
 
   return (
-    <div className="flex flex-col gap-6 p-6 max-w-5xl">
-      <div>
-        <h1 className="text-2xl font-bold font-mono uppercase tracking-tight">
-          MCP Server
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Model Context Protocol — connect AI agents directly to this Beamdrop
-          instance
-        </p>
-      </div>
-
-      {/* Status */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <CardTitle className="text-sm font-mono uppercase tracking-wide flex items-center gap-2">
-              <Cpu className="h-4 w-4" />
-              Endpoint Status
-            </CardTitle>
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-4 animate-fade-in sm:px-6 sm:py-6">
+      <header className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-semibold">MCP server</h1>
             {info && (
-              <Badge
-                variant="secondary"
-                className="bg-green-500/10 text-green-500 border-green-500/30"
-              >
-                ACTIVE
+              <Badge variant="success">
+                <StatusIcon.success size={12} />
+                Active
               </Badge>
             )}
-            {error && <Badge variant="destructive">ERROR</Badge>}
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex items-center justify-between p-3 rounded-lg bg-muted/50">
-            <div>
-              <p className="text-xs text-muted-foreground font-mono">
-                ENDPOINT URL
-              </p>
-              <p className="text-sm font-mono mt-0.5">{mcpUrl}</p>
-            </div>
-            <CopyButton text={mcpUrl} field="url" />
-          </div>
-
-          {info && (
-            <div className="grid grid-cols-3 gap-3">
-              <div className="p-3 rounded-lg bg-muted/50">
-                <p className="text-xs text-muted-foreground font-mono">
-                  PROTOCOL
-                </p>
-                <p className="text-sm font-mono mt-0.5">MCP {info.version}</p>
-              </div>
-              <div className="p-3 rounded-lg bg-muted/50">
-                <p className="text-xs text-muted-foreground font-mono">
-                  TRANSPORT
-                </p>
-                <p className="text-sm font-mono mt-0.5">{info.transport}</p>
-              </div>
-              <div className="p-3 rounded-lg bg-muted/50">
-                <p className="text-xs text-muted-foreground font-mono">TOOLS</p>
-                <p className="text-sm font-mono mt-0.5">
-                  {tools.length} available
-                </p>
-              </div>
-            </div>
-          )}
-
-          {error && (
-            <p className="text-sm text-red-500 font-mono">Error: {error}</p>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Security */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-mono uppercase tracking-wide flex items-center gap-2">
-            <Shield className="h-4 w-4" />
-            Authentication
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="space-y-2 text-sm">
-            <p className="text-muted-foreground">
-              POST requests require{" "}
-              <strong>HMAC-SHA256 API key authentication</strong> — the same
-              auth used by the S3 API. GET requests are public (returns server
-              info only).
-            </p>
-            <div className="flex items-center gap-2 mt-3">
-              <Badge variant="outline" className="font-mono text-xs">
-                Authorization: Bearer BDK_...:signature
+            {error && (
+              <Badge variant="destructive">
+                <StatusIcon.error size={12} />
+                Unavailable
               </Badge>
-              <Badge variant="outline" className="font-mono text-xs">
-                X-Beamdrop-Date: ISO-8601
-              </Badge>
-            </div>
+            )}
           </div>
-        </CardContent>
-      </Card>
-
-      {/* Configuration */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <CardTitle className="text-sm font-mono uppercase tracking-wide flex items-center gap-2">
-              <Zap className="h-4 w-4" />
-              Claude / Copilot Configuration
-            </CardTitle>
-            <CopyButton text={claudeConfig} field="config" />
-          </div>
-        </CardHeader>
-        <CardContent>
-          <pre className="p-4 rounded-lg bg-muted/50 text-xs font-mono overflow-x-auto whitespace-pre">
-            {claudeConfig}
-          </pre>
-          <p className="text-xs text-muted-foreground mt-3">
-            Add this to your{" "}
-            <code className="text-foreground">claude_desktop_config.json</code>{" "}
-            or MCP client settings. Replace the Authorization header with your
-            actual API key and HMAC signature.
+          <p className="mt-1 max-w-[68ch] text-sm text-muted-foreground">
+            Lets AI agents such as Claude or Copilot manage buckets, files and share links on this server through the
+            Model Context Protocol, authenticated with your API keys.
           </p>
-        </CardContent>
-      </Card>
+        </div>
+
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label="More actions">
+                  <ActionIcon.more size={16} />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent>More actions</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={copyUrl}>
+              <ActionIcon.copyLink size={16} />
+              Copy endpoint URL
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link to="/api-docs">
+                <PlaceIcon.apiDocs size={16} />
+                API docs
+              </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <a href="/llms.txt" target="_blank" rel="noreferrer">
+                <ActionIcon.openExternal size={16} />
+                Open llms.txt
+              </a>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link to="/api-keys">
+                <PlaceIcon.apiKeys size={16} />
+                Manage API keys
+              </Link>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </header>
+
+      {/* Connection */}
+      <section className="rounded-lg border border-border bg-card shadow-subtle">
+        <div className="space-y-4 p-5">
+          <div className="space-y-1.5">
+            <h2 className="text-base font-semibold">Connect a client</h2>
+            <p className="max-w-[68ch] text-sm text-muted-foreground">
+              Add this to <code className="rounded-sm bg-sunken px-1 py-px font-mono text-xs text-foreground">claude_desktop_config.json</code>{" "}
+              or your MCP client's settings, then replace the placeholder headers with an API key and its HMAC signature.
+            </p>
+          </div>
+
+          <div className="relative">
+            <pre className="scrollbar-thin overflow-x-auto rounded-md border border-border bg-sunken p-4 pr-14 font-mono text-xs leading-5 text-foreground">
+              {config}
+            </pre>
+            <CopyConfirmButton value={config} label="Copy config" iconOnly variant="ghost" className="absolute right-2 top-2" />
+          </div>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border px-5 py-4 text-sm sm:grid-cols-4">
+          <div className="col-span-2 min-w-0">
+            <dt className="eyebrow">Endpoint</dt>
+            <dd className="mt-1 flex items-center gap-1">
+              <span className="truncate font-mono text-xs">{mcpUrl}</span>
+              <CopyConfirmButton value={mcpUrl} label="Copy endpoint URL" iconOnly variant="ghost" />
+            </dd>
+          </div>
+          <div>
+            <dt className="eyebrow">Protocol</dt>
+            <dd className="mt-1 font-mono text-xs">
+              {info ? `MCP ${info.version}` : error ? "–" : <Skeleton className="h-4 w-20" />}
+            </dd>
+          </div>
+          <div>
+            <dt className="eyebrow">Transport</dt>
+            <dd className="mt-1 font-mono text-xs">
+              {info ? info.transport : error ? "–" : <Skeleton className="h-4 w-20" />}
+            </dd>
+          </div>
+        </dl>
+
+        {error && (
+          <p role="alert" className="flex items-center gap-2 border-t border-border bg-destructive/10 px-5 py-2.5 text-sm text-destructive">
+            <StatusIcon.error size={16} />
+            Couldn't reach the MCP endpoint. {error}
+          </p>
+        )}
+
+        <p className="border-t border-border px-5 py-3 text-xs text-muted-foreground">
+          <span className="font-mono text-foreground">POST</span> requests use the same HMAC-SHA256 API key
+          authentication as the S3 API. <span className="font-mono text-foreground">GET</span> is public and only
+          returns server info.
+        </p>
+      </section>
 
       {/* Tools */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-mono uppercase tracking-wide flex items-center gap-2">
-            <Wrench className="h-4 w-4" />
-            Available Tools ({tools.length})
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {tools.map((tool) => (
-              <div
-                key={tool.name}
-                className="flex items-start gap-3 p-3 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-mono font-medium truncate">
-                    {tool.name}
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    {tool.desc}
-                  </p>
-                </div>
-              </div>
+      <section className="overflow-hidden rounded-lg border border-border bg-card shadow-subtle">
+        <div className="flex items-baseline justify-between gap-3 px-5 pb-2 pt-4">
+          <h2 className="text-base font-semibold">Tools</h2>
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">{TOOL_COUNT} available</span>
+        </div>
+        <table className="w-full border-collapse text-sm">
+          <thead>
+            <tr className="border-b border-border">
+              <th className="eyebrow h-9 w-56 px-5 text-left font-medium">Tool</th>
+              <th className="eyebrow h-9 px-3 text-left font-medium">Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            {TOOL_GROUPS.map((g) => (
+              <ToolGroup key={g.group} {...g} />
             ))}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Links */}
-      <div className="flex flex-wrap gap-3">
-        <a
-          href="/llms.txt"
-          className="inline-flex items-center gap-1.5 text-sm font-mono text-primary hover:underline"
-        >
-          <ExternalLink className="h-3.5 w-3.5" />
-          llms.txt
-        </a>
-        <a
-          href="/api-docs"
-          className="inline-flex items-center gap-1.5 text-sm font-mono text-muted-foreground hover:text-foreground"
-        >
-          <ExternalLink className="h-3.5 w-3.5" />
-          API Docs
-        </a>
-      </div>
+          </tbody>
+        </table>
+      </section>
     </div>
+  );
+}
+
+function ToolGroup({ group, tools }: { group: string; tools: { name: string; desc: string }[] }) {
+  return (
+    <>
+      <tr className="border-b border-border bg-sunken/60">
+        <th colSpan={2} scope="colgroup" className="eyebrow h-7 px-5 text-left font-medium">
+          {group}
+        </th>
+      </tr>
+      {tools.map((t) => (
+        <tr key={t.name} className="h-10 border-b border-border last:border-0">
+          <td className="whitespace-nowrap px-5 font-mono text-xs text-foreground">{t.name}</td>
+          <td className="px-3 py-2 text-muted-foreground">{t.desc}</td>
+        </tr>
+      ))}
+    </>
   );
 }

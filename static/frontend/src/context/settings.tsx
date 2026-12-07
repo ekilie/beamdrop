@@ -1,22 +1,42 @@
 import {
   createContext,
+  useCallback,
   useContext,
-  useState,
   useEffect,
-  ReactNode,
+  useMemo,
+  useState,
+  type ReactNode,
 } from "react";
 
 interface SettingsContextType {
+  /** Show files and folders whose name starts with a dot. */
   showHiddenFiles: boolean;
   setShowHiddenFiles: (show: boolean) => void;
 }
 
-interface SettingsProviderProps {
-  children: ReactNode;
+const STORAGE_KEYS = {
+  showHiddenFiles: "show-hidden-files",
+} as const;
+
+function readBool(key: string, fallback: boolean): boolean {
+  try {
+    const v = window.localStorage.getItem(key);
+    return v === null ? fallback : v === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeBool(key: string, value: boolean) {
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch {
+    // Storage unavailable (private mode, quota): keep the in-memory value.
+  }
 }
 
 export const SettingContext = createContext<SettingsContextType | undefined>(
-  undefined
+  undefined,
 );
 
 export const useSettings = () => {
@@ -27,32 +47,38 @@ export const useSettings = () => {
   return context;
 };
 
-export const SettingsProvider = ({ children }: SettingsProviderProps) => {
-  const [showHiddenFiles, setShowHiddenFilesState] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("show-hidden-files") === "true";
-    }
-    return false;
-  });
-  // Persist showHiddenFiles to localStorage when it changes
+export const SettingsProvider = ({ children }: { children: ReactNode }) => {
+  const [showHiddenFiles, setShowHiddenFilesState] = useState<boolean>(() =>
+    typeof window === "undefined"
+      ? false
+      : readBool(STORAGE_KEYS.showHiddenFiles, false),
+  );
+
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem("show-hidden-files", showHiddenFiles.toString());
-    }
+    writeBool(STORAGE_KEYS.showHiddenFiles, showHiddenFiles);
   }, [showHiddenFiles]);
 
-  const setShowHiddenFiles = (show: boolean) => {
+  // Keep several open tabs in sync.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.showHiddenFiles && e.newValue !== null) {
+        setShowHiddenFilesState(e.newValue === "true");
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  const setShowHiddenFiles = useCallback((show: boolean) => {
     setShowHiddenFilesState(show);
-  };
+  }, []);
+
+  const value = useMemo(
+    () => ({ showHiddenFiles, setShowHiddenFiles }),
+    [showHiddenFiles, setShowHiddenFiles],
+  );
 
   return (
-    <SettingContext.Provider
-      value={{
-        showHiddenFiles,
-        setShowHiddenFiles,
-      }}
-    >
-      {children}
-    </SettingContext.Provider>
+    <SettingContext.Provider value={value}>{children}</SettingContext.Provider>
   );
 };

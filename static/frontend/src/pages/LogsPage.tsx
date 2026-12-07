@@ -388,19 +388,24 @@ export function LogsPage() {
           </div>
         )}
 
-        <div className="scrollbar-thin max-h-[calc(100vh-15rem)] overflow-auto">
+        <div className="scrollbar-thin max-h-[calc(100dvh-15rem)] overflow-auto">
           <table className="w-full table-fixed border-collapse text-sm">
+            {/*
+              All four columns always exist (the day rows span four). On narrow
+              screens the time, level and source columns collapse to zero width
+              instead of disappearing; phones show level and time in the message cell.
+            */}
             <colgroup>
-              <col className="w-28" />
-              <col className="w-20" />
-              <col className="hidden w-40 lg:table-column" />
+              <col className="w-0 sm:w-28" />
+              <col className="w-0 sm:w-20" />
+              <col className="w-0 lg:w-40" />
               <col />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-card">
               <tr className="border-b border-border">
-                <th className="eyebrow h-9 px-3 text-left font-medium">Time</th>
-                <th className="eyebrow h-9 px-3 text-left font-medium">Level</th>
-                <th className="eyebrow hidden h-9 px-3 text-left font-medium lg:table-cell">Source</th>
+                <th className="eyebrow h-9 overflow-hidden p-0 text-left font-medium sm:px-3"><span className="hidden sm:inline">Time</span></th>
+                <th className="eyebrow h-9 overflow-hidden p-0 text-left font-medium sm:px-3"><span className="hidden sm:inline">Level</span></th>
+                <th className="eyebrow h-9 overflow-hidden p-0 text-left font-medium lg:px-3"><span className="hidden lg:inline">Source</span></th>
                 <th className="eyebrow h-9 px-3 text-left font-medium">Message</th>
               </tr>
             </thead>
@@ -408,9 +413,9 @@ export function LogsPage() {
               {loading && logs.length === 0
                 ? Array.from({ length: 8 }).map((_, i) => (
                     <tr key={i} className="h-9 border-b border-border last:border-0">
-                      <td className="px-3"><Skeleton className="h-3.5 w-20" /></td>
-                      <td className="px-3"><Skeleton className="h-4 w-12" /></td>
-                      <td className="hidden px-3 lg:table-cell"><Skeleton className="h-3.5 w-24" /></td>
+                      <td className="overflow-hidden p-0 sm:px-3"><Skeleton className="hidden h-3.5 w-20 sm:block" /></td>
+                      <td className="overflow-hidden p-0 sm:px-3"><Skeleton className="hidden h-4 w-12 sm:block" /></td>
+                      <td className="overflow-hidden p-0 lg:px-3"><Skeleton className="hidden h-3.5 w-24 lg:block" /></td>
                       <td className="px-3"><Skeleton className="h-3.5 w-3/4" /></td>
                     </tr>
                   ))
@@ -434,20 +439,33 @@ export function LogsPage() {
                         }}
                         aria-label={`${row.entry.level} at ${formatTime(row.entry.time)}: ${row.entry.msg}`}
                         className={cn(
-                          "h-9 cursor-pointer border-b border-border transition-colors duration-100 last:border-0 hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
+                          "cursor-pointer border-b sm:h-9 border-border transition-colors duration-100 last:border-0 hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
                           selected === row.entry && "bg-primary-soft/70",
                         )}
                       >
-                        <td className="whitespace-nowrap px-3 font-mono text-xs tabular-nums text-muted-foreground" title={row.entry.time}>
-                          {formatTime(row.entry.time)}
+                        <td className="overflow-hidden whitespace-nowrap p-0 font-mono text-xs tabular-nums text-muted-foreground sm:px-3" title={row.entry.time}>
+                          <span className="hidden sm:inline">{formatTime(row.entry.time)}</span>
                         </td>
-                        <td className="px-3">
-                          <LevelBadge level={row.entry.level} />
+                        <td className="overflow-hidden p-0 sm:px-3">
+                          <span className="hidden sm:inline-flex">
+                            <LevelBadge level={row.entry.level} />
+                          </span>
                         </td>
-                        <td className="hidden truncate px-3 font-mono text-xs text-muted-foreground lg:table-cell" title={row.entry.source?.file}>
-                          {sourceLabel(row.entry) ?? "–"}
+                        <td className="truncate p-0 font-mono text-xs text-muted-foreground lg:px-3" title={row.entry.source?.file}>
+                          <span className="hidden lg:inline">{sourceLabel(row.entry) ?? "–"}</span>
                         </td>
-                        <td className="truncate px-3 font-mono text-xs text-foreground">{row.entry.msg}</td>
+                        <td className="px-3 py-2.5 sm:truncate sm:py-0">
+                          {/* Phones: level and time above the message, which wraps to two lines. */}
+                          <span className="mb-1 flex items-center gap-2 sm:hidden">
+                            <LevelBadge level={row.entry.level} />
+                            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                              {formatTime(row.entry.time)}
+                            </span>
+                          </span>
+                          <span className="line-clamp-2 break-words font-mono text-xs text-foreground sm:inline">
+                            {row.entry.msg}
+                          </span>
+                        </td>
                       </tr>
                     ),
                   )}

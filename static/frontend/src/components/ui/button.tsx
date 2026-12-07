@@ -22,11 +22,11 @@ const buttonVariants = cva(
         soft: "bg-primary-soft text-primary hover:bg-primary-soft/70",
       },
       size: {
-        default: "h-9 px-3.5",
-        sm: "h-8 px-2.5 text-[13px]",
-        lg: "h-11 px-5 text-[15px]",
-        icon: "h-9 w-9",
-        "icon-sm": "h-8 w-8",
+        default: "h-9 px-3.5 pointer-coarse:h-11",
+        sm: "h-8 px-2.5 text-xs pointer-coarse:h-11",
+        lg: "h-11 px-5 text-base",
+        icon: "h-9 w-9 pointer-coarse:size-11",
+        "icon-sm": "h-8 w-8 pointer-coarse:size-11",
       },
     },
     defaultVariants: {

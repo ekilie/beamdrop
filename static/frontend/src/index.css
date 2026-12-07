@@ -190,7 +190,7 @@
 @layer components {
   /* Small uppercase mono label used for section eyebrows and table heads */
   .eyebrow {
-    @apply font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground;
+    @apply font-sans text-xs font-medium text-muted-foreground;
   }
 
   /* Grainy mesh gradient: layered radial "aurora" + SVG fractal-noise grain */

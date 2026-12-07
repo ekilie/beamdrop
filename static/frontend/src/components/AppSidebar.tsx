@@ -395,7 +395,7 @@ export function AppSidebar() {
           className="flex items-center gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center"
         >
           <LogoMark className="size-7" />
-          <span className="font-display text-lg font-semibold leading-none tracking-[-0.035em] text-sidebar-foreground group-data-[collapsible=icon]:hidden">
+          <span className="font-display text-[1.125rem] font-semibold leading-none tracking-[-0.035em] text-sidebar-foreground group-data-[collapsible=icon]:hidden">
             beamdrop
           </span>
         </Link>

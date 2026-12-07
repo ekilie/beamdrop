@@ -38,12 +38,15 @@ Semantic tints: `bg-success/10 text-success border-success/25` (same pattern for
 |---|---|---|
 | Display (page titles, hero, empty-state headlines) | Bricolage Grotesque | `font-display` (h1–h3 get it by default) |
 | UI text | IBM Plex Sans | `font-sans` (body default) |
-| Data: sizes, dates, paths, keys, counts, eyebrows | IBM Plex Mono | `font-mono` (tabular, slashed zero) |
+| Data: sizes, dates, paths, keys, code, timecodes | IBM Plex Mono | `font-mono` (tabular, slashed zero) |
 
-Scale (1.2 modular, 14px UI base): `text-2xs 11` · `xs 12` · `sm 14` · `base 16` · `lg 18` · `xl 21` · `2xl 26` · `3xl 32` · `4xl 42` · `5xl 56`.
+Scale (15px UI base, 12px floor): `text-2xs 12` · `xs 13` · `sm 15` · `base 17` · `lg 19` · `xl 22` · `2xl 28` · `3xl 32` · `4xl 42` · `5xl 56`.
+Nothing ships below 12px; `2xs` is only for kbd hints and counters. No arbitrary `text-[Npx]` sizes. The logo wordmark is pinned in px and never follows the scale.
 
 Rules:
-- Sentence case everywhere. **No ALL-CAPS body text, buttons or menu items.** The one uppercase pattern is the `.eyebrow` class (11px mono, tracked) for section labels and table headers.
+- Sentence case everywhere, including table headers and group labels. **No ALL-CAPS, no tracked micro-caps.** `.eyebrow` is a 13px medium sans label for table headers, field labels and menu groups only. It never sits above a heading, and headings use real heading styles.
+- No decorative meta text: taglines such as "self-hosted file server" or "lan · s3 · links" in corners, footers or heroes.
+- Mono is for data, not decoration. File *names*, prose, countdowns and loading messages are sans (use `tabular-nums` for numbers in prose).
 - Page title: `text-2xl font-semibold` display. Section title: `text-base font-semibold` sans. Body: `text-sm`.
 - Numbers that update (stats, sizes) are mono so they don't jitter.
 - Max line length ~68ch for prose.
@@ -106,7 +109,7 @@ Page padding `px-6 py-6` (desktop) / `px-4 py-4` (mobile). Section gap `gap-6`. 
 
 ## Accessibility
 
-Visible focus ring on everything (`ring-ring`), 44px touch targets on mobile, labels on every input, `aria-label` on icon-only buttons, contrast ≥4.5:1 for text.
+Visible focus ring on everything (`ring-ring`), 44px touch targets on touch screens (`pointer-coarse:` variant; built into `Button` sizes), labels on every input, `aria-label` on icon-only buttons, contrast ≥4.5:1 for text.
 
 ## UX patterns: progressive disclosure
 

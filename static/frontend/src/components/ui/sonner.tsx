@@ -34,7 +34,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           toast:
             "group toast font-sans group-[.toaster]:items-start group-[.toaster]:gap-3 group-[.toaster]:rounded-lg group-[.toaster]:border group-[.toaster]:border-border group-[.toaster]:bg-card group-[.toaster]:p-3.5 group-[.toaster]:text-card-foreground group-[.toaster]:shadow-float",
           title: "text-sm font-medium leading-5",
-          description: "group-[.toast]:text-[13px] group-[.toast]:leading-5 group-[.toast]:text-muted-foreground",
+          description: "group-[.toast]:text-xs group-[.toast]:leading-5 group-[.toast]:text-muted-foreground",
           icon: "group-[.toast]:mt-0.5 group-[.toast]:size-4 group-[.toast]:text-muted-foreground",
           success: "[&_[data-icon]]:!text-success",
           error: "[&_[data-icon]]:!text-destructive",

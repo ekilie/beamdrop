@@ -1,3 +1,4 @@
+import plugin from "tailwindcss/plugin";
 import type { Config } from "tailwindcss";
 import animate from "tailwindcss-animate";
 
@@ -51,14 +52,15 @@ export default {
         mono: ['"IBM Plex Mono"', "ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
       },
       fontSize: {
-        // Modular scale (1.2) anchored at 14px UI text
-        "2xs": ["0.6875rem", { lineHeight: "1rem" }],
-        xs: ["0.75rem", { lineHeight: "1.1rem" }],
-        sm: ["0.875rem", { lineHeight: "1.35rem" }],
-        base: ["1rem", { lineHeight: "1.55rem" }],
-        lg: ["1.125rem", { lineHeight: "1.6rem" }],
-        xl: ["1.3125rem", { lineHeight: "1.75rem", letterSpacing: "-0.01em" }],
-        "2xl": ["1.625rem", { lineHeight: "2rem", letterSpacing: "-0.015em" }],
+        // Role scale anchored at 15px UI text. 12px is the floor: nothing
+        // smaller ships (kbd hints and counters only use 2xs).
+        "2xs": ["0.75rem", { lineHeight: "1rem" }],
+        xs: ["0.8125rem", { lineHeight: "1.2rem" }],
+        sm: ["0.9375rem", { lineHeight: "1.45rem" }],
+        base: ["1.0625rem", { lineHeight: "1.65rem" }],
+        lg: ["1.1875rem", { lineHeight: "1.7rem" }],
+        xl: ["1.375rem", { lineHeight: "1.85rem", letterSpacing: "-0.01em" }],
+        "2xl": ["1.75rem", { lineHeight: "2.15rem", letterSpacing: "-0.015em" }],
         "3xl": ["2rem", { lineHeight: "2.3rem", letterSpacing: "-0.02em" }],
         "4xl": ["2.625rem", { lineHeight: "2.8rem", letterSpacing: "-0.025em" }],
         "5xl": ["3.5rem", { lineHeight: "3.6rem", letterSpacing: "-0.03em" }],
@@ -121,5 +123,10 @@ export default {
       },
     },
   },
-  plugins: [animate, require("@tailwindcss/typography")],
+  plugins: [
+    animate,
+    require("@tailwindcss/typography"),
+    // `pointer-coarse:` — touch screens get 44px targets (Fitts / WCAG 2.5.5).
+    plugin(({ addVariant }) => addVariant("pointer-coarse", "@media (pointer: coarse)")),
+  ],
 } satisfies Config;

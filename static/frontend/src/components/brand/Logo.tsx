@@ -50,7 +50,7 @@ export function Logo({ className, markClassName, wordmarkClassName, tone }: Logo
       <LogoMark tone={tone} className={markClassName} />
       <span
         className={cn(
-          "font-display text-lg font-semibold leading-none tracking-[-0.035em] text-foreground",
+          "font-display text-[1.125rem] font-semibold leading-none tracking-[-0.035em] text-foreground",
           wordmarkClassName,
         )}
       >

@@ -161,7 +161,7 @@ const DropdownMenuShortcut = ({
   return (
     <span
       className={cn(
-        "ml-auto pl-4 font-mono text-2xs tracking-wide text-muted-foreground",
+        "ml-auto pl-4 font-mono text-2xs text-muted-foreground",
         className
       )}
       {...props}

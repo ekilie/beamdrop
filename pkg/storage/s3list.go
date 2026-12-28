@@ -176,27 +176,13 @@ func (l *lister) object(key, path string) (*S3Object, bool) {
 	if sc, err := readSidecar(l.s.metaPath(l.bucket, key)); err == nil && sc.validFor(key, fi) {
 		return sc.object(), true
 	}
-	if fi.IsDir() {
+	if fi.IsDir() || !fi.Mode().IsRegular() || isDirMarkerKey(key) {
 		return nil, false
 	}
-	// Fallback computes and caches metadata; do it under the read lock so a
-	// concurrent Put's sidecar is never overwritten with stale values.
-	unlock, err := l.s.locks.RLock(l.bucket, key)
-	if err != nil {
-		l.err = err
-		l.done = true
-		return nil, false
-	}
-	defer unlock()
-	obj, err := l.s.statLocked(l.bucket, key, path)
-	if err != nil {
-		if err != ErrObjectNotFound {
-			l.err = err
-			l.done = true
-		}
-		return nil, false
-	}
-	return obj, true
+	// No valid sidecar (file written outside S3): describe it without reading
+	// the content or writing a sidecar, so listings never hash files (see the
+	// S3Store doc). GET/HEAD compute and cache the real MD5.
+	return computedSidecar(key, fi).object(), true
 }
 
 func (s *S3Store) isMarker(bucket, key string) bool {

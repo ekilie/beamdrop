@@ -165,4 +165,4 @@ Objects are ordinary files under `<shared-dir>/buckets/<bucket>/<key>`, so they 
 - keys with `.` or `..` segments, empty segments (`a//b`) or a leading `/` are rejected;
 - on case-insensitive file systems, keys that differ only by case collide.
 
-Files changed through the web UI or `/api/v1` lose their stored S3 metadata; their ETag is recomputed from the content.
+Files changed through the web UI or `/api/v1` lose their stored S3 metadata. `GetObject` / `HeadObject` recompute their ETag from the content (files up to 256 MiB; larger ones get a stable `<hash>-1` ETag) and cache it. Listings never read file contents, so until such a file has been read or HEAD-ed once it is listed with the stable `<hash>-1` ETag.

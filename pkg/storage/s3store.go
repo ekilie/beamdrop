@@ -11,11 +11,16 @@ package storage
 //
 // A sidecar is trusted only while the data file's size and mtime (unix nanos)
 // match the values recorded in it. Otherwise (file replaced through the web UI
-// or /api/v1) the object is described by computed values: ETag = MD5 of the
-// content (computed lazily and cached in a new sidecar), Content-Type from the
-// file extension. Files larger than LazyMD5Limit get a synthetic, stable
-// multipart-style ETag ("<md5(key|size|mtime)>-1") instead of being hashed, so
-// clients do not mistake it for a content MD5.
+// or /api/v1) the object is described by computed values: Content-Type from
+// the file extension and an ETag that depends on the operation:
+//   - GetObject / HeadObject (Open, Stat) compute the content MD5 lazily for
+//     files up to LazyMD5Limit and cache it in a new sidecar; larger files get
+//     a synthetic, stable multipart-style ETag ("<md5(key|size|mtime)>-1"),
+//     also cached, so clients do not mistake it for a content MD5.
+//   - List never reads file contents and never writes sidecars, so the cost
+//     of a listing does not depend on object sizes: files without a valid
+//     sidecar are listed with the synthetic ETag. Once a GET/HEAD has cached
+//     the real MD5, listings show it too.
 //
 // Concurrency: writers stream into an AtomicWriter temp file without holding
 // the object lock and take the LockManager write lock only to commit (rename)
@@ -174,12 +179,7 @@ func (s *S3Store) describe(bucket, key, path string, fi os.FileInfo, f *os.File)
 		// A directory without a marker sidecar is just an implicit prefix.
 		return nil, ErrObjectNotFound
 	}
-	sc := &sidecar{
-		Key:   key,
-		Size:  fi.Size(),
-		MTime: fi.ModTime().UnixNano(),
-		Meta:  ObjectMeta{ContentType: contentTypeForKey(key), StorageClass: DefaultStorageClass},
-	}
+	sc := computedSidecar(key, fi)
 	if s.LazyMD5Limit > 0 && fi.Size() <= s.LazyMD5Limit {
 		var src io.Reader
 		if f != nil {
@@ -200,15 +200,33 @@ func (s *S3Store) describe(bucket, key, path string, fi os.FileInfo, f *os.File)
 			return nil, err
 		}
 		sc.ETag = hs.md5Hex()
-	} else {
-		hs, _ := newHashSet(nil)
-		fmt.Fprintf(hs, "%s|%d|%d", key, sc.Size, sc.MTime)
-		sc.ETag = hs.md5Hex() + "-1"
 	}
 	if err := writeJSONAtomic(mp, sc); err != nil {
 		slog.Warn("s3: failed to cache object metadata", "bucket", bucket, "key", key, "error", err)
 	}
 	return sc.object(), nil
+}
+
+// computedSidecar describes a file that has no valid sidecar: Content-Type
+// from the extension and the synthetic ETag (see syntheticETag).
+func computedSidecar(key string, fi os.FileInfo) *sidecar {
+	sc := &sidecar{
+		Key:   key,
+		Size:  fi.Size(),
+		MTime: fi.ModTime().UnixNano(),
+		Meta:  ObjectMeta{ContentType: contentTypeForKey(key), StorageClass: DefaultStorageClass},
+	}
+	sc.ETag = syntheticETag(key, sc.Size, sc.MTime)
+	return sc
+}
+
+// syntheticETag is the stable ETag of a file whose content MD5 is not known:
+// "<md5(key|size|mtime)>-1", multipart-shaped so clients do not take it for a
+// content MD5.
+func syntheticETag(key string, size, mtime int64) string {
+	hs, _ := newHashSet(nil)
+	fmt.Fprintf(hs, "%s|%d|%d", key, size, mtime)
+	return hs.md5Hex() + "-1"
 }
 
 func (s *S3Store) statLocked(bucket, key, path string) (*S3Object, error) {

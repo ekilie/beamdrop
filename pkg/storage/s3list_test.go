@@ -324,3 +324,41 @@ func TestS3List_PrunesDirectories(t *testing.T) {
 		t.Fatalf("delimiter listing read %d dirs", len(reads))
 	}
 }
+
+// TestS3List_NeverHashesFiles: files without a valid sidecar are listed with
+// the synthetic ETag without being read (or a sidecar written); GET/HEAD
+// compute and cache the real MD5, which listings then show.
+func TestS3List_NeverHashesFiles(t *testing.T) {
+	s, dir := newTestStore(t)
+	p := filepath.Join(dir, "buckets", tb, "foreign.txt")
+	if err := os.WriteFile(p, []byte("from the web ui"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(p)
+	synthetic := syntheticETag("foreign.txt", fi.Size(), fi.ModTime().UnixNano())
+
+	// Unreadable: hashing would fail, a listing must not care.
+	if os.Getuid() != 0 {
+		os.Chmod(p, 0)
+	}
+	page, err := s.List(tb, ListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Objects) != 1 || page.Objects[0].ETag != synthetic || page.Objects[0].Size != fi.Size() {
+		t.Fatalf("listing: %+v (want ETag %s)", page.Objects, synthetic)
+	}
+	if _, err := os.Stat(s.metaPath(tb, "foreign.txt")); !os.IsNotExist(err) {
+		t.Fatalf("listing wrote a sidecar: %v", err)
+	}
+	os.Chmod(p, 0644)
+
+	obj, err := s.Stat(tb, "foreign.txt")
+	if err != nil || obj.ETag != md5hex([]byte("from the web ui")) {
+		t.Fatalf("Stat: %+v %v", obj, err)
+	}
+	page, _ = s.List(tb, ListParams{})
+	if len(page.Objects) != 1 || page.Objects[0].ETag != obj.ETag {
+		t.Fatalf("listing after HEAD: %+v", page.Objects)
+	}
+}

@@ -10,8 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ekilie/beamdrop/internal/server/handlers"
 	"github.com/ekilie/beamdrop/config"
+	"github.com/ekilie/beamdrop/internal/server/handlers"
+	"github.com/ekilie/beamdrop/internal/server/handlers/s3"
 	"github.com/ekilie/beamdrop/pkg/auth"
 	"github.com/ekilie/beamdrop/pkg/db"
 	"github.com/ekilie/beamdrop/pkg/logger"
@@ -19,6 +20,7 @@ import (
 	"github.com/ekilie/beamdrop/pkg/middleware"
 	"github.com/ekilie/beamdrop/pkg/qr"
 	"github.com/ekilie/beamdrop/pkg/reqctx"
+	"github.com/ekilie/beamdrop/pkg/sigv4"
 	"github.com/ekilie/beamdrop/pkg/storage"
 	"github.com/ekilie/beamdrop/pkg/styles"
 	"github.com/ekilie/beamdrop/pkg/webhooks"
@@ -36,6 +38,15 @@ type Server struct {
 	metricsCollector      *metrics.Collector
 	webhookWorker         *webhooks.Worker
 	stopRevocationCleanup func()
+
+	// objectManager is shared by /api/v1, /dl/ and the S3 gateway so they
+	// use one LockManager.
+	objectManager *storage.ObjectManager
+	s3Store       *storage.S3Store
+	// s3Handler is the middleware chain for SigV4 (S3) requests.
+	s3Handler     http.Handler
+	stopS3Cleanup chan struct{}
+	s3CleanupDone chan struct{}
 }
 
 func New(sharedDir string, flags config.Flags) *Server {
@@ -68,12 +79,43 @@ func New(sharedDir string, flags config.Flags) *Server {
 	if flags.APIAuth {
 		s.authMiddleware.AllowAPIKeyRoute("/api/mcp")
 	}
+	s.objectManager = storage.NewObjectManager(sharedDir)
+	s.s3Store = storage.NewS3Store(sharedDir, s.objectManager)
 	s.setupRoutes()
+	s.s3Handler = s.buildS3Handler()
 	return s
+}
+
+// buildS3Handler returns the chain for SigV4-signed requests: request id,
+// security headers, metrics, CORS and rate limiting like the web chain, but
+// no session auth or CSRF (requests are authenticated by their signature).
+// The max-storage check is done by the gateway so it can answer in S3 XML.
+func (s *Server) buildS3Handler() http.Handler {
+	gw := s3.New(s3.Config{
+		SharedDir:     s.sharedDir,
+		Store:         s.s3Store,
+		AuthEnabled:   s.flags.APIAuth,
+		MaxUploadSize: s.flags.MaxUploadSize,
+		MaxStorage:    s.flags.MaxStorage,
+	})
+	var handler http.Handler = gw
+	handler = s.rateLimiter.MiddlewareWithDeny(handler, s3.WriteSlowDown)
+	handler = middleware.CORS(s.getCORSConfig())(handler)
+	handler = metrics.MiddlewareWithPath(handler, s3.MetricsPath)
+	enableHSTS := s.flags.TLSCert != "" && s.flags.TLSKey != ""
+	handler = middleware.SecurityHeaders(enableHSTS, s.flags.DisableCSP)(handler)
+	handler = reqctx.Middleware()(handler)
+	return handler
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	db.IncrementRequests()
+
+	// AWS Signature V4 requests (S3 clients) go to the S3 gateway.
+	if sigv4.IsSigV4Request(r) && s.s3Handler != nil {
+		s.s3Handler.ServeHTTP(w, r)
+		return
+	}
 
 	// Build middleware chain
 	var handler http.Handler = s.mux
@@ -143,6 +185,9 @@ func (s *Server) Start() error {
 	// Start webhook delivery worker
 	s.webhookWorker = webhooks.NewWorker()
 	s.webhookWorker.Start()
+
+	// Remove abandoned S3 multipart uploads (hourly, older than 7 days)
+	s.startS3UploadCleanup()
 
 	port := s.getPort()
 	ip := GetLocalIP()
@@ -241,6 +286,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.webhookWorker.Stop()
 	}
 
+	// 5c. Stop S3 multipart upload cleanup
+	s.stopS3UploadCleanup()
+
 	// 6. Close database connection
 	if err := db.Close(); err != nil {
 		slog.Error("Database close error", "error", err)
@@ -256,6 +304,28 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	slog.Info("Logger closed")
 
 	return shutdownErr
+}
+
+func (s *Server) startS3UploadCleanup() {
+	if s.s3Store == nil || s.stopS3Cleanup != nil {
+		return
+	}
+	s.stopS3Cleanup = make(chan struct{})
+	s.s3CleanupDone = make(chan struct{})
+	go func() {
+		defer close(s.s3CleanupDone)
+		s.s3Store.RunUploadCleanup(s.stopS3Cleanup, time.Hour, storage.DefaultStaleUploadAge)
+	}()
+}
+
+func (s *Server) stopS3UploadCleanup() {
+	if s.stopS3Cleanup == nil {
+		return
+	}
+	close(s.stopS3Cleanup)
+	<-s.s3CleanupDone
+	s.stopS3Cleanup = nil
+	slog.Info("S3 multipart cleanup stopped")
 }
 
 // getPort returns the port to use for the server, either from the flags or by finding an available port

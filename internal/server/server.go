@@ -87,19 +87,22 @@ func New(sharedDir string, flags config.Flags) *Server {
 }
 
 // buildS3Handler returns the chain for SigV4-signed requests: request id,
-// security headers, metrics, CORS and rate limiting like the web chain, but
-// no session auth or CSRF (requests are authenticated by their signature).
-// The max-storage check is done by the gateway so it can answer in S3 XML.
+// security headers, metrics and CORS like the web chain, but no session auth
+// or CSRF (requests are authenticated by their signature). The per-IP rate
+// limiter is charged by the gateway only for requests that fail
+// authentication (503 SlowDown once over the limit): authenticated S3
+// clients routinely send far more requests than the web tier allows. The
+// max-storage check is done by the gateway so it can answer in S3 XML.
 func (s *Server) buildS3Handler() http.Handler {
 	gw := s3.New(s3.Config{
-		SharedDir:     s.sharedDir,
-		Store:         s.s3Store,
-		AuthEnabled:   s.flags.APIAuth,
-		MaxUploadSize: s.flags.MaxUploadSize,
-		MaxStorage:    s.flags.MaxStorage,
+		SharedDir:        s.sharedDir,
+		Store:            s.s3Store,
+		AuthEnabled:      s.flags.APIAuth,
+		MaxUploadSize:    s.flags.MaxUploadSize,
+		MaxStorage:       s.flags.MaxStorage,
+		LimitAuthFailure: s.rateLimiter.Allow,
 	})
 	var handler http.Handler = gw
-	handler = s.rateLimiter.MiddlewareWithDeny(handler, s3.WriteSlowDown)
 	handler = middleware.CORS(s.getCORSConfig())(handler)
 	handler = metrics.MiddlewareWithPath(handler, s3.MetricsPath)
 	enableHSTS := s.flags.TLSCert != "" && s.flags.TLSKey != ""

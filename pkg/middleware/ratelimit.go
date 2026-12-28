@@ -150,21 +150,6 @@ func (rl *RateLimiter) Close() {
 
 // Middleware returns an http.Handler middleware that enforces rate limits.
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
-	return rl.limit(next, classifyRequest, true, func(w http.ResponseWriter, r *http.Request, retry time.Duration) {
-		apperrors.RateLimitExceeded(retry).WriteHTTPResponse(w)
-	})
-}
-
-// MiddlewareWithDeny enforces the general per-IP rate limit on every request
-// (no tier classification, no static-asset exemption) and calls deny to write
-// the rejection, so protocols with their own error format (the S3 gateway)
-// can answer in it.
-func (rl *RateLimiter) MiddlewareWithDeny(next http.Handler, deny func(w http.ResponseWriter, r *http.Request, retryAfter time.Duration)) http.Handler {
-	return rl.limit(next, func(*http.Request) tier { return tierGeneral }, false, deny)
-}
-
-func (rl *RateLimiter) limit(next http.Handler, classify func(*http.Request) tier, skipStatic bool,
-	deny func(w http.ResponseWriter, r *http.Request, retryAfter time.Duration)) http.Handler {
 	if !rl.config.Enabled {
 		return next
 	}
@@ -172,47 +157,64 @@ func (rl *RateLimiter) limit(next http.Handler, classify func(*http.Request) tie
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip rate limiting for static assets — a single page load can
 		// trigger dozens of JS/CSS chunk requests simultaneously.
-		if skipStatic && isStaticAsset(r.URL.Path) {
+		if isStaticAsset(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		ip := extractIP(r, rl.config.TrustedProxies)
-		tier := classify(r)
-
-		rl.mu.Lock()
-		cb := rl.getOrCreate(ip)
-		now := time.Now()
-		cb.lastSeen = now
-
-		var b *bucket
-		switch tier {
-		case tierAuth:
-			b = &cb.auth
-		case tierUpload:
-			b = &cb.upload
-		default:
-			b = &cb.general
-		}
-
-		allowed := b.allow(now)
-		retry := b.retryAfter()
-		rl.mu.Unlock()
-
-		if !allowed {
-			slog.Warn("Rate limit exceeded",
-				"ip", ip,
-				"tier", tier.String(),
-				"path", r.URL.Path,
-				"retry_after", retry,
-			)
-
-			deny(w, r, retry)
+		if ok, retry := rl.take(r, classifyRequest(r)); !ok {
+			apperrors.RateLimitExceeded(retry).WriteHTTPResponse(w)
 			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Allow consumes one token of the general tier for r's client IP and
+// reports whether the request is within the limit (and, if not, when to
+// retry). It is for callers that decide themselves which requests count, such
+// as the S3 gateway, which only charges requests that fail authentication.
+// It always allows when rate limiting is disabled.
+func (rl *RateLimiter) Allow(r *http.Request) (allowed bool, retryAfter time.Duration) {
+	if !rl.config.Enabled {
+		return true, 0
+	}
+	return rl.take(r, tierGeneral)
+}
+
+// take consumes one token of tier t for r's client IP.
+func (rl *RateLimiter) take(r *http.Request, t tier) (bool, time.Duration) {
+	ip := extractIP(r, rl.config.TrustedProxies)
+
+	rl.mu.Lock()
+	cb := rl.getOrCreate(ip)
+	now := time.Now()
+	cb.lastSeen = now
+
+	var b *bucket
+	switch t {
+	case tierAuth:
+		b = &cb.auth
+	case tierUpload:
+		b = &cb.upload
+	default:
+		b = &cb.general
+	}
+
+	allowed := b.allow(now)
+	retry := b.retryAfter()
+	rl.mu.Unlock()
+
+	if !allowed {
+		slog.Warn("Rate limit exceeded",
+			"ip", ip,
+			"tier", t.String(),
+			"path", r.URL.Path,
+			"retry_after", retry,
+		)
+	}
+	return allowed, retry
 }
 
 // ---------------------------------------------------------------------------

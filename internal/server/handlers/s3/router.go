@@ -62,6 +62,12 @@ type Config struct {
 	MaxStorage int64
 	// Now returns the current time (tests); nil = time.Now.
 	Now func() time.Time
+	// LimitAuthFailure, if set, is charged for every request that fails
+	// authentication (it returns false and a retry delay once the client is
+	// over its limit; the request then gets 503 SlowDown). Authenticated
+	// requests are never charged, so busy clients are not throttled while
+	// credential guessing still is. Typically middleware.RateLimiter.Allow.
+	LimitAuthFailure func(r *http.Request) (allowed bool, retryAfter time.Duration)
 }
 
 // Gateway is the S3 HTTP handler.
@@ -72,6 +78,7 @@ type Gateway struct {
 	maxUpload   int64
 	maxStorage  int64
 	now         func() time.Time
+	limitAuth   func(r *http.Request) (bool, time.Duration)
 }
 
 // New creates a Gateway.
@@ -83,6 +90,7 @@ func New(cfg Config) *Gateway {
 		maxUpload:   cfg.MaxUploadSize,
 		maxStorage:  cfg.MaxStorage,
 		now:         cfg.Now,
+		limitAuth:   cfg.LimitAuthFailure,
 	}
 	if g.store == nil {
 		g.store = storage.NewS3Store(cfg.SharedDir, nil)
@@ -178,6 +186,11 @@ func hostID() string {
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, bucket, key string) error {
 	p, err := g.authenticate(r)
 	if err != nil {
+		if g.limitAuth != nil {
+			if ok, retry := g.limitAuth(r); !ok {
+				return slowDown(retry)
+			}
+		}
 		return err
 	}
 	if err := p.authorize(r.Method, bucket); err != nil {
@@ -440,16 +453,12 @@ func (g *Gateway) readXMLBody(rq *request) ([]byte, error) {
 	return data, nil
 }
 
-// WriteSlowDown answers a rate-limited S3 request with the S3 SlowDown error
-// (503, which SDKs retry with backoff). It matches middleware.RateLimiter's
-// deny callback.
-func WriteSlowDown(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {
-	w.Header().Set("Server", "Beamdrop")
-	w.Header().Set("X-Amz-Request-Id", reqctx.GetRequestID(r.Context()))
-	w.Header().Set("X-Amz-Id-2", hostID())
+// slowDown is the S3 SlowDown error (503, which SDKs retry with backoff)
+// with a Retry-After header.
+func slowDown(retryAfter time.Duration) error {
 	e := *errSlowDown
 	e.retryAfter = retryAfter
-	writeError(w, r, &e)
+	return &e
 }
 
 // MetricsPath is the Prometheus path label for S3 requests (bounded cardinality).

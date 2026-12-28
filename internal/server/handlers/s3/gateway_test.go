@@ -412,12 +412,30 @@ func TestDeleteObjectsAndCompleteValidation(t *testing.T) {
 	}
 }
 
-func TestWriteSlowDown(t *testing.T) {
-	r := httptest.NewRequest("GET", "/b", nil)
-	w := httptest.NewRecorder()
-	WriteSlowDown(w, r, 1500*time.Millisecond)
-	if w.Code != 503 || w.Header().Get("Retry-After") != "2" || !strings.Contains(w.Body.String(), "<Code>SlowDown</Code>") {
+func TestAuthFailureRateLimit(t *testing.T) {
+	charged := 0
+	g := newTestGateway(t, Config{AuthEnabled: true, LimitAuthFailure: func(*http.Request) (bool, time.Duration) {
+		charged++
+		return charged <= 1, 1500 * time.Millisecond
+	}})
+	// First failure is charged and answered normally, the next is limited.
+	w := do(t, g, "GET", "/b", nil, nil)
+	if w.Code != 403 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	w = do(t, g, "GET", "/b", nil, nil)
+	if w.Code != 503 || w.Header().Get("Retry-After") != "2" || errorCode(t, w) != "SlowDown" {
 		t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body.String())
+	}
+	if charged != 2 {
+		t.Fatalf("charged %d", charged)
+	}
+	// With auth disabled every SigV4-shaped request is authenticated: never charged.
+	charged = 0
+	g = newTestGateway(t, Config{LimitAuthFailure: func(*http.Request) (bool, time.Duration) { charged++; return false, time.Second }})
+	mustStatus(t, do(t, g, "PUT", "/free", nil, nil), 200)
+	if charged != 0 {
+		t.Fatalf("authenticated request charged %d", charged)
 	}
 }
 

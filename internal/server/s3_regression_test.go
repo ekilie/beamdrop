@@ -92,3 +92,44 @@ func TestS3ObjectResponseSecurityHeaders(t *testing.T) {
 		}
 	}
 }
+
+// TestS3RateLimitOnlyChargesAuthFailures: authenticated S3 traffic is not
+// throttled by the per-IP limiter, while requests that fail authentication
+// are charged and get 503 SlowDown once over the limit.
+func TestS3RateLimitOnlyChargesAuthFailures(t *testing.T) {
+	const limit = 5
+	e := newS3Env(t, config.Flags{APIAuth: true, RateLimit: limit})
+	ctx := context.Background()
+	c := e.client(e.http, e.ak, e.sk)
+	mustCreate(t, ctx, c, "busy")
+	for i := 0; i < 4*limit; i++ {
+		if _, err := c.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String("busy")}); err != nil {
+			t.Fatalf("authenticated request %d throttled: %v", i, err)
+		}
+	}
+
+	bad := e.client(e.http, e.ak, "wrong-secret")
+	codes := map[string]int{}
+	for i := 0; i < 2*limit; i++ {
+		_, err := bad.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String("busy")})
+		switch httpStatus(err) {
+		case http.StatusForbidden:
+			codes["denied"]++
+		case http.StatusServiceUnavailable:
+			codes["slowdown"]++
+		default:
+			t.Fatalf("bad signature: %v", err)
+		}
+	}
+	if codes["denied"] != limit || codes["slowdown"] != limit {
+		t.Fatalf("failed-auth requests: %v", codes)
+	}
+	_, err := bad.ListBuckets(ctx, &s3.ListBucketsInput{})
+	if apiCode(err) != "SlowDown" {
+		t.Fatalf("want SlowDown, got %v", err)
+	}
+	// The limited IP can still use valid credentials.
+	if _, err := c.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String("busy")}); err != nil {
+		t.Fatalf("authenticated request after limit: %v", err)
+	}
+}

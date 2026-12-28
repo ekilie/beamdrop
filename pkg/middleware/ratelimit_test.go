@@ -311,3 +311,36 @@ func TestClassifyRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestRateLimiter_Allow(t *testing.T) {
+	cfg := DefaultRateLimiterConfig()
+	cfg.GeneralRate = 2
+	rl := NewRateLimiter(cfg)
+	defer rl.Close()
+	req := httptest.NewRequest(http.MethodGet, "/b", nil)
+	req.RemoteAddr = "192.168.1.9:1"
+	for i := 0; i < 2; i++ {
+		if ok, _ := rl.Allow(req); !ok {
+			t.Fatalf("call %d denied", i+1)
+		}
+	}
+	ok, retry := rl.Allow(req)
+	if ok || retry <= 0 {
+		t.Fatalf("third call: ok=%v retry=%v", ok, retry)
+	}
+	// Allow shares the general bucket with Middleware.
+	w := httptest.NewRecorder()
+	rl.Middleware(okHandler()).ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("middleware after Allow exhausted the bucket: %d", w.Code)
+	}
+
+	cfg.Enabled = false
+	off := NewRateLimiter(cfg)
+	defer off.Close()
+	for i := 0; i < 5; i++ {
+		if ok, _ := off.Allow(req); !ok {
+			t.Fatal("disabled limiter denied")
+		}
+	}
+}

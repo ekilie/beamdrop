@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,5 +131,74 @@ func TestS3Store_SidecarDetectsSameSizeRename(t *testing.T) {
 	}
 	if obj.ETag != md5hex([]byte("bbbb")) || obj.Meta.UserMeta != nil {
 		t.Fatalf("stale sidecar used after rename: %+v", obj)
+	}
+}
+
+// blockingReader returns one byte, then blocks until release is closed.
+type blockingReader struct {
+	started chan struct{}
+	release chan struct{}
+	sent    bool
+}
+
+func (r *blockingReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		close(r.started)
+		p[0] = 'x'
+		return 1, nil
+	}
+	<-r.release
+	return 0, io.EOF
+}
+
+// TestMultipart_AbortRacingPutPart: Abort during an in-flight UploadPart
+// succeeds, the part then fails with ErrNoSuchUpload, and nothing is left in
+// the uploads directory.
+func TestMultipart_AbortRacingPutPart(t *testing.T) {
+	s, _ := newTestStore(t)
+	// Deterministic: abort while the part body is streaming.
+	u, _ := s.CreateUpload(tb, "k", ObjectMeta{}, "")
+	br := &blockingReader{started: make(chan struct{}), release: make(chan struct{})}
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.PutPart(u.ID, tb, "k", 1, br, nil)
+		errc <- err
+	}()
+	<-br.started
+	if err := s.Abort(u.ID, tb, "k"); err != nil {
+		t.Fatalf("Abort during UploadPart: %v", err)
+	}
+	close(br.release)
+	if err := <-errc; !errors.Is(err, ErrNoSuchUpload) {
+		t.Fatalf("PutPart after Abort: %v", err)
+	}
+
+	// Stress: parts starting around the Abort.
+	for i := 0; i < 100; i++ {
+		u, _ := s.CreateUpload(tb, "k", ObjectMeta{}, "")
+		var wg sync.WaitGroup
+		for n := 1; n <= 4; n++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := s.PutPart(u.ID, tb, "k", n, bytes.NewReader([]byte("data")), nil)
+				if err != nil && !errors.Is(err, ErrNoSuchUpload) {
+					t.Errorf("PutPart: %v", err)
+				}
+			}()
+		}
+		if err := s.Abort(u.ID, tb, "k"); err != nil {
+			t.Errorf("Abort: %v", err)
+		}
+		wg.Wait()
+	}
+	des, _ := os.ReadDir(s.uploadsRoot)
+	if len(des) != 0 {
+		names := []string{}
+		for _, de := range des {
+			names = append(names, de.Name())
+		}
+		t.Fatalf("orphans left in uploads dir: %v", names)
 	}
 }

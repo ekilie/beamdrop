@@ -215,7 +215,7 @@ func (s *S3Store) PutPart(uploadID, bucket, key string, n int, r io.Reader, chec
 		return nil, err
 	}
 	dataPath := filepath.Join(s.uploadDir(uploadID), partDataName(n))
-	aw, err := NewAtomicWriter(dataPath)
+	aw, err := s.newPartWriter(uploadID, bucket, key, dataPath)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +243,7 @@ func (s *S3Store) PutPart(uploadID, bucket, key string, n int, r io.Reader, chec
 	}
 	defer punlock()
 	if _, err := s.loadUpload(uploadID, bucket, key); err != nil {
-		aw.Abort()
+		aw.Abort() // the temp file went with the aborted upload's dir
 		return nil, err
 	}
 	if err := aw.Commit(); err != nil {
@@ -271,6 +271,30 @@ func (s *S3Store) PutPart(uploadID, bucket, key string, n int, r io.Reader, chec
 	}
 	p := rec.Part
 	return &p, nil
+}
+
+// newPartWriter creates the temp file for a part inside the upload dir under
+// the upload read lock, after checking the upload still exists. Every change
+// to an upload dir thus happens under the upload lock (temp creation and
+// commit under the read lock; Complete, Abort and cleanup under the write
+// lock), so an Abort racing UploadPart neither fails on a file appearing
+// mid-removal nor has the dir recreated behind it. A temp file still being
+// streamed when Abort runs is unlinked with the dir; the commit then fails
+// with ErrNoSuchUpload.
+func (s *S3Store) newPartWriter(uploadID, bucket, key, dataPath string) (*AtomicWriter, error) {
+	unlock, err := s.locks.RLock(uploadLockBucket, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if _, err := s.loadUpload(uploadID, bucket, key); err != nil {
+		return nil, err
+	}
+	aw, err := newAtomicWriterInDir(dataPath)
+	if err != nil && isNotExist(err) {
+		return nil, ErrNoSuchUpload
+	}
+	return aw, err
 }
 
 // CopyPart stores part n with the bytes [start, end] (inclusive) of an

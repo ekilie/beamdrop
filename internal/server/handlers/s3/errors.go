@@ -181,7 +181,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 			"request_id", reqctx.GetRequestID(r.Context()), "error", err)
 		ae = errInternal
 	} else if ae.Status >= 500 {
-		slog.Warn("s3: request failed", "code", ae.Code, "path", r.URL.Path, "error", err)
+		slog.Debug("s3: request failed", "code", ae.Code, "path", r.URL.Path, "error", err)
 	}
 	h := w.Header()
 	if ae.retryAfter > 0 {

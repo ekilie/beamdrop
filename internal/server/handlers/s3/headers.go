@@ -131,7 +131,7 @@ func setObjectHeaders(w http.ResponseWriter, r *http.Request, obj *storage.S3Obj
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		h["X-Amz-Meta-"+k] = []string{m.UserMeta[k]}
+		h.Set("X-Amz-Meta-"+k, m.UserMeta[k])
 	}
 	if strings.EqualFold(r.Header.Get("X-Amz-Checksum-Mode"), "ENABLED") {
 		setChecksumHeaders(h, m.Checksums, m.ChecksumType)

@@ -1,4 +1,4 @@
-.PHONY: run build dev build-all build-linux build-darwin build-windows deps clean build-ui release checksums docker-builder docker-push
+.PHONY: run build dev build-all build-linux build-darwin build-windows deps clean build-ui release checksums docker-builder docker-push s3compat s3compat-all
 
 # ── Variables ──────────────────────────────────────────────────────────────────
 APP_NAME    := beamdrop
@@ -124,6 +124,16 @@ endif
 		$(BUILD_DIR)/*.tar.gz \
 		$(BUILD_DIR)/*.zip \
 		$(BUILD_DIR)/checksums.txt
+
+# ── S3 compatibility suite ───────────────────────────────────────────────────
+# Black-box tests against a freshly built beam binary (separate Go module).
+# Set BEAMDROP_S3_ENDPOINT / BEAMDROP_S3_ACCESS_KEY / BEAMDROP_S3_SECRET_KEY to target a running server.
+s3compat:
+	cd ./tests/s3compat && go test -count=1 -timeout 20m ./...
+
+# Go suite + boto3, AWS CLI, JS SDK v3 and rclone scripts, printed as a matrix.
+s3compat-all:
+	./tests/s3compat/clients/run_all.sh
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
 deps:

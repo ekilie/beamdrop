@@ -375,20 +375,59 @@ func (s *S3Store) prepareWrite(bucketDir, path string) (*AtomicWriter, error) {
 	if hasFileAncestor(bucketDir, path) {
 		return nil, ErrKeyConflict
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := mkdirBelow(bucketDir, filepath.Dir(path)); err != nil {
 		if hasFileAncestor(bucketDir, path) {
 			return nil, ErrKeyConflict
 		}
 		return nil, err
 	}
-	aw, err := NewAtomicWriter(path)
+	aw, err := newAtomicWriterInDir(path)
 	if err != nil {
+		if !isDir(bucketDir) {
+			return nil, ErrBucketNotFound
+		}
 		if hasFileAncestor(bucketDir, path) {
 			return nil, ErrKeyConflict
 		}
 		return nil, err
 	}
 	return aw, nil
+}
+
+// mkdirBelow creates dir and its missing parents, but only beneath an
+// existing bucketDir: it never creates bucketDir itself (unlike MkdirAll), so
+// a write racing DeleteBucket cannot resurrect the bucket. It returns
+// ErrBucketNotFound if bucketDir is gone. Callers hold dirMu (read).
+func mkdirBelow(bucketDir, dir string) error {
+	if !isDir(bucketDir) {
+		return ErrBucketNotFound
+	}
+	rel, err := filepath.Rel(bucketDir, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ErrPathEscape
+	}
+	if rel == "." {
+		return nil
+	}
+	cur := bucketDir
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, seg)
+		if err := os.Mkdir(cur, 0755); err != nil {
+			if errors.Is(err, os.ErrExist) && isDir(cur) {
+				continue
+			}
+			if isNotExist(err) && !isDir(bucketDir) {
+				return ErrBucketNotFound
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func isDir(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.IsDir()
 }
 
 // commitWrite takes the object lock, renames the temp file into place and
@@ -455,7 +494,7 @@ func (s *S3Store) putMarker(bucket, key, bucketDir, path string, r io.Reader, me
 	if hasFileAncestor(bucketDir, path) {
 		return nil, ErrKeyConflict
 	}
-	if err := os.MkdirAll(path, 0755); err != nil {
+	if err := mkdirBelow(bucketDir, path); err != nil {
 		if hasFileAncestor(bucketDir, path) {
 			return nil, ErrKeyConflict
 		}
@@ -515,7 +554,9 @@ func (s *S3Store) Delete(bucket, key string) error {
 }
 
 // pruneDirs removes dir and its ancestors below bucketDir while they are
-// empty and not folder markers.
+// empty and not folder markers. This is deliberate S3 semantics: S3 has no
+// directories, so once the last key under a prefix is deleted the prefix
+// must disappear from listings (and from the web UI) as well.
 func (s *S3Store) pruneDirs(bucket, bucketDir, dir string) {
 	s.dirMu.Lock()
 	defer s.dirMu.Unlock()
@@ -623,35 +664,19 @@ func (s *S3Store) replaceMetadata(bucket, key, path string, newMeta ObjectMeta) 
 // DeleteBucket deletes a bucket following S3 rules: it must contain no
 // objects (empty leftover directories and stale sidecars do not count).
 // Pending multipart uploads of the bucket and its metadata dir are removed.
+// Emptiness is decided before anything is removed, under dirMu (which every
+// S3 write holds while creating directories and temp files): any object, or
+// any other file such as an in-flight write's temp file, makes it fail with
+// ErrBucketNotEmpty and leaves the bucket unchanged.
 func (s *S3Store) DeleteBucket(bucket string) error {
 	bucketDir, err := s.bucketDir(bucket)
 	if err != nil {
 		return err
 	}
-	page, err := s.List(bucket, ListParams{MaxKeys: 1})
-	if err != nil {
-		return err
-	}
-	if len(page.Objects) > 0 || len(page.CommonPrefixes) > 0 {
-		return ErrBucketNotEmpty
-	}
 	s.dirMu.Lock()
-	var dirs []string
-	_ = filepath.WalkDir(bucketDir, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() && p != bucketDir {
-			dirs = append(dirs, p)
-		}
-		return nil
-	})
-	for i := len(dirs) - 1; i >= 0; i-- {
-		os.Remove(dirs[i]) // only succeeds for empty directories
-	}
-	err = os.Remove(bucketDir)
+	err = s.removeEmptyBucketDir(bucket, bucketDir)
 	s.dirMu.Unlock()
 	if err != nil {
-		if _, serr := os.Stat(bucketDir); serr == nil {
-			return ErrBucketNotEmpty
-		}
 		return err
 	}
 	if err := os.RemoveAll(filepath.Join(s.metaRoot, bucket)); err != nil {
@@ -659,4 +684,50 @@ func (s *S3Store) DeleteBucket(bucket string) error {
 	}
 	s.abortBucketUploads(bucket)
 	return nil
+}
+
+// removeEmptyBucketDir removes bucketDir if it holds nothing but empty
+// directories. Caller holds dirMu.
+func (s *S3Store) removeEmptyBucketDir(bucket, bucketDir string) error {
+	page, err := s.List(bucket, ListParams{MaxKeys: 1})
+	if err != nil {
+		return err
+	}
+	if len(page.Objects) > 0 || len(page.CommonPrefixes) > 0 {
+		return ErrBucketNotEmpty
+	}
+	var dirs []string
+	err = filepath.WalkDir(bucketDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return ErrBucketNotEmpty
+		}
+		if p != bucketDir {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Remove(dirs[i]); err != nil {
+			return s.notEmptyIfPresent(bucketDir, err)
+		}
+	}
+	if err := os.Remove(bucketDir); err != nil {
+		return s.notEmptyIfPresent(bucketDir, err)
+	}
+	return nil
+}
+
+// notEmptyIfPresent maps a failed removal to ErrBucketNotEmpty while the
+// bucket still exists (something was written outside the S3 store meanwhile).
+func (s *S3Store) notEmptyIfPresent(bucketDir string, err error) error {
+	if isDir(bucketDir) {
+		return ErrBucketNotEmpty
+	}
+	return err
 }

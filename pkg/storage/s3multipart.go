@@ -175,8 +175,16 @@ func (s *S3Store) CreateUpload(bucket, key string, meta ObjectMeta, checksumAlgo
 		return nil, err
 	}
 	// upload.json is written last: a directory without it is ignored and
-	// eventually removed by CleanupStaleUploads.
-	if err := writeJSONAtomic(filepath.Join(dir, "upload.json"), u); err != nil {
+	// eventually removed by CleanupStaleUploads. It is written under dirMu
+	// with the bucket checked again, so an upload either exists before a
+	// racing DeleteBucket starts (and is aborted by it) or sees the bucket gone.
+	s.dirMu.RLock()
+	err = ErrBucketNotFound
+	if isDir(bucketDir) {
+		err = writeJSONAtomic(filepath.Join(dir, "upload.json"), u)
+	}
+	s.dirMu.RUnlock()
+	if err != nil {
 		os.RemoveAll(dir)
 		return nil, err
 	}

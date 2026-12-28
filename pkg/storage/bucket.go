@@ -81,9 +81,22 @@ func ValidateObjectKey(key string) error {
 	return nil
 }
 
+// validateNewBucketName adds the S3 creation rules that ValidateBucketName
+// leaves out: no adjacent periods and no period next to a hyphen. They apply
+// only when creating, so buckets made before these rules stay reachable.
+func validateNewBucketName(name string) error {
+	if err := ValidateBucketName(name); err != nil {
+		return err
+	}
+	if strings.Contains(name, "..") || strings.Contains(name, ".-") || strings.Contains(name, "-.") {
+		return ErrInvalidBucketName
+	}
+	return nil
+}
+
 // CreateBucket creates a new bucket directory
 func (bm *BucketManager) CreateBucket(name string) error {
-	if err := ValidateBucketName(name); err != nil {
+	if err := validateNewBucketName(name); err != nil {
 		return err
 	}
 
@@ -100,7 +113,7 @@ func (bm *BucketManager) CreateBucket(name string) error {
 // CreateBucketIfNotExists creates a new bucket directory if it doesn't already exist.
 // Returns (true, nil) if the bucket was newly created, (false, nil) if it already existed.
 func (bm *BucketManager) CreateBucketIfNotExists(name string) (created bool, err error) {
-	if err := ValidateBucketName(name); err != nil {
+	if err := validateNewBucketName(name); err != nil {
 		return false, err
 	}
 

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 func randomBytes(t testing.TB, n int) []byte {
@@ -50,7 +52,15 @@ func listAllV2(t testing.TB, bucket string, in *s3.ListObjectsV2Input) []string 
 		page, err := p.NextPage(ctx(t))
 		requireNoErr(t, err, "ListObjectsV2")
 		for _, o := range page.Contents {
-			keys = append(keys, str(o.Key))
+			k := str(o.Key)
+			if in.EncodingType == types.EncodingTypeUrl {
+				// The Go SDK returns url-encoded keys as sent; S3 form-encodes
+				// them (space as '+'), which boto3 undoes with unquote_plus.
+				dec, err := url.QueryUnescape(k)
+				requireNoErr(t, err, "decode key "+k)
+				k = dec
+			}
+			keys = append(keys, k)
 		}
 	}
 	return keys

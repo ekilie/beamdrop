@@ -30,11 +30,11 @@ func TestListBuckets(t *testing.T) {
 func TestBucketLifecycle(t *testing.T) {
 	c := client(t)
 	name := bucketName(t)
+	t.Cleanup(func() { destroyBucket(name) })
 
 	t.Run("Create", func(t *testing.T) {
 		_, err := c.CreateBucket(ctx(t), &s3.CreateBucketInput{Bucket: aws.String(name)})
 		requireNoErr(t, err, "CreateBucket")
-		t.Cleanup(func() { destroyBucket(name) })
 	})
 	t.Run("Head", func(t *testing.T) {
 		out, err := c.HeadBucket(ctx(t), &s3.HeadBucketInput{Bucket: aws.String(name)})

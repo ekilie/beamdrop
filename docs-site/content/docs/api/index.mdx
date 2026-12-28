@@ -1,9 +1,13 @@
 ---
-title: API overview
-description: An S3-style REST API for buckets, objects, presigned links, API keys and webhooks.
+title: Legacy /api/v1 API
+description: Beamdrop's original custom JSON API for buckets, objects, presigned links, API keys and webhooks.
 ---
 
-Beamdrop exposes an S3-style REST API under `/api/v1/`. It stores objects in buckets, serves them back with range support, issues presigned download links, and notifies your services through signed webhooks. Every request is authenticated with an HMAC-SHA256 signature made from an API key.
+<Callout title="Prefer the S3-compatible API for buckets and objects">
+Beamdrop also speaks the real Amazon S3 protocol, so the AWS CLI, boto3, the AWS SDKs and rclone work unchanged; see [S3-compatible API](/api/s3). The `/api/v1` bucket and object endpoints below are Beamdrop's legacy custom API: they keep working, but are not S3 wire-compatible. API keys, presigned `/dl/` links and webhooks are managed here.
+</Callout>
+
+Beamdrop exposes a custom S3-style REST API under `/api/v1/`. It stores objects in buckets, serves them back with range support, issues presigned download links, and notifies your services through signed webhooks. Every request is authenticated with an HMAC-SHA256 signature made from an API key.
 
 ## Base URL
 

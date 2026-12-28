@@ -58,7 +58,7 @@ func (s *Server) setupRoutes() {
 	fileOpsHandler := handlers.NewFileOperationsHandler(s.sharedDir)
 
 	// Presigned URL downloads (public   no auth)
-	downloadHandler := handlers.NewDownloadHandler(s.sharedDir)
+	downloadHandler := handlers.NewDownloadHandler(s.sharedDir, s.objectManager)
 	s.mux.Handle("/dl/", downloadHandler)
 
 	// File operations
@@ -90,7 +90,7 @@ func (s *Server) setupRoutes() {
 // setupS3APIRoutes configures the S3-like API endpoints
 func (s *Server) setupS3APIRoutes() {
 	bucketHandler := api.NewBucketHandler(s.sharedDir)
-	objectHandler := api.NewObjectHandler(s.sharedDir)
+	objectHandler := api.NewObjectHandler(s.sharedDir, s.objectManager)
 	keysHandler := api.NewKeysHandler()
 
 	// API auth middleware (enabled by default - disable with -api-auth=false flag)
@@ -126,7 +126,7 @@ func (s *Server) setupS3APIRoutes() {
 	s.mux.HandleFunc("/api/v1/keys", keysHandler.Handle)
 
 	// Presigned URL management
-	presignHandler := api.NewPresignHandler(s.sharedDir)
+	presignHandler := api.NewPresignHandler(s.sharedDir, s.objectManager)
 
 	// Webhook management
 	webhookHandler := api.NewWebhookHandler()

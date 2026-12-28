@@ -150,6 +150,21 @@ func (rl *RateLimiter) Close() {
 
 // Middleware returns an http.Handler middleware that enforces rate limits.
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
+	return rl.limit(next, classifyRequest, true, func(w http.ResponseWriter, r *http.Request, retry time.Duration) {
+		apperrors.RateLimitExceeded(retry).WriteHTTPResponse(w)
+	})
+}
+
+// MiddlewareWithDeny enforces the general per-IP rate limit on every request
+// (no tier classification, no static-asset exemption) and calls deny to write
+// the rejection, so protocols with their own error format (the S3 gateway)
+// can answer in it.
+func (rl *RateLimiter) MiddlewareWithDeny(next http.Handler, deny func(w http.ResponseWriter, r *http.Request, retryAfter time.Duration)) http.Handler {
+	return rl.limit(next, func(*http.Request) tier { return tierGeneral }, false, deny)
+}
+
+func (rl *RateLimiter) limit(next http.Handler, classify func(*http.Request) tier, skipStatic bool,
+	deny func(w http.ResponseWriter, r *http.Request, retryAfter time.Duration)) http.Handler {
 	if !rl.config.Enabled {
 		return next
 	}
@@ -157,13 +172,13 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip rate limiting for static assets — a single page load can
 		// trigger dozens of JS/CSS chunk requests simultaneously.
-		if isStaticAsset(r.URL.Path) {
+		if skipStatic && isStaticAsset(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		ip := extractIP(r, rl.config.TrustedProxies)
-		tier := classifyRequest(r)
+		tier := classify(r)
 
 		rl.mu.Lock()
 		cb := rl.getOrCreate(ip)
@@ -192,8 +207,7 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 				"retry_after", retry,
 			)
 
-			appErr := apperrors.RateLimitExceeded(retry)
-			appErr.WriteHTTPResponse(w)
+			deny(w, r, retry)
 			return
 		}
 

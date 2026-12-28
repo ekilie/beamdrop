@@ -89,8 +89,36 @@ func TestCORS_WildcardOrigin(t *testing.T) {
 	r.Header.Set("Origin", "http://anywhere.com")
 	handler.ServeHTTP(w, r)
 
-	if v := w.Header().Get("Access-Control-Allow-Origin"); v != "http://anywhere.com" {
-		t.Fatalf("expected origin echo, got %q", v)
+	if v := w.Header().Get("Access-Control-Allow-Origin"); v != "*" {
+		t.Fatalf("expected wildcard origin, got %q", v)
+	}
+	if v := w.Header().Get("Access-Control-Allow-Credentials"); v != "" {
+		t.Fatalf("wildcard CORS must never allow credentials, got %q", v)
+	}
+}
+
+func TestCORS_ExplicitOriginBeatsWildcard(t *testing.T) {
+	cfg := CORSConfig{
+		AllowedOrigins:   []string{"*", "https://app.example.com"},
+		AllowCredentials: true,
+	}
+	handler := CORS(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/test", nil)
+	r.Header.Set("Origin", "https://app.example.com")
+	handler.ServeHTTP(w, r)
+
+	if v := w.Header().Get("Access-Control-Allow-Origin"); v != "https://app.example.com" {
+		t.Fatalf("expected explicit origin echo, got %q", v)
+	}
+	if v := w.Header().Get("Access-Control-Allow-Credentials"); v != "true" {
+		t.Fatalf("expected credentials for explicitly allowed origin, got %q", v)
+	}
+	if v := w.Header().Get("Vary"); v != "Origin" {
+		t.Fatalf("expected Vary: Origin, got %q", v)
 	}
 }
 

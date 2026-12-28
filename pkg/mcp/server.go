@@ -264,6 +264,9 @@ func storageError(err error) *CallToolResult {
 	case strings.Contains(msg, "invalid object key"):
 		return errorResult("Invalid object key")
 	default:
-		return errorResult(fmt.Sprintf("Error: %v", err))
+		// Unexpected errors can carry file-system paths; keep them in the
+		// server log only.
+		slog.Error("MCP storage operation failed", "error", err)
+		return errorResult("Storage operation failed")
 	}
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,35 +14,46 @@ import (
 )
 
 // newUpgrader creates a WebSocket upgrader with origin validation.
-// If allowedOrigins is empty, only same-origin requests are allowed.
+// Same-origin handshakes are always allowed; other origins only when listed
+// explicitly in allowedOrigins. A "*" entry does not apply here: the stats
+// socket is authenticated by the session cookie, and a wildcard would let
+// any website open it on the user's behalf (cross-site WebSocket hijacking).
 func newUpgrader(allowedOrigins []string) websocket.Upgrader {
 	return websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 1024,
 		CheckOrigin: func(r *http.Request) bool {
-			origin := r.Header.Get("Origin")
-			if origin == "" {
-				// No origin header — same-origin request, allow it
-				return true
-			}
-
-			// If explicit origins are configured, check against them
-			for _, allowed := range allowedOrigins {
-				if allowed == "*" || strings.EqualFold(allowed, origin) {
-					return true
-				}
-			}
-
-			// If no CORS origins configured, allow same-origin only
-			if len(allowedOrigins) == 0 {
-				host := r.Host
-				return strings.HasSuffix(origin, "://"+host)
-			}
-
-			slog.Warn("WebSocket origin rejected", "origin", origin)
-			return false
+			return isWebSocketOriginAllowed(r, allowedOrigins)
 		},
 	}
+}
+
+// isWebSocketOriginAllowed reports whether the Origin of a WebSocket
+// handshake is acceptable.
+func isWebSocketOriginAllowed(r *http.Request, allowedOrigins []string) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		// Non-browser client: browsers always send Origin on WebSocket
+		// handshakes, so this cannot be a cross-site request.
+		return true
+	}
+
+	for _, allowed := range allowedOrigins {
+		if allowed != "*" && strings.EqualFold(allowed, origin) {
+			return true
+		}
+	}
+
+	// Same-origin: the Origin's host[:port] must equal the requested Host
+	// exactly (a suffix match would accept look-alike origins).
+	u, err := url.Parse(origin)
+	if err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") &&
+		strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+
+	slog.Warn("WebSocket origin rejected", "origin", origin)
+	return false
 }
 
 // StorageUsage provides Beamdrop-specific storage metrics.

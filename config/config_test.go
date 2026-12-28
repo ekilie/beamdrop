@@ -23,8 +23,8 @@ func TestConstants(t *testing.T) {
 	if MaxUploadSize != 5000*1024*1024 {
 		t.Fatalf("expected MaxUploadSize 5GB, got %d", MaxUploadSize)
 	}
-	if MultipartFormMaxMemory != 10<<30 {
-		t.Fatalf("expected MultipartFormMaxMemory 10GB, got %d", MultipartFormMaxMemory)
+	if MultipartFormMaxMemory != 32<<20 {
+		t.Fatalf("expected MultipartFormMaxMemory 32MiB, got %d", MultipartFormMaxMemory)
 	}
 }
 

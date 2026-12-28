@@ -73,11 +73,37 @@ func WithRequestID(ctx context.Context) context.Context {
 
 // WithExistingRequestID adds an existing request ID to the context.
 // If the provided id is empty, a new UUID is generated.
+//
+// The id usually comes from the client-controlled X-Request-ID header and is
+// echoed in responses and written to every log line of the request, so it
+// is only accepted when it is a short token of safe characters; anything
+// else (control characters, very long values) is replaced by a fresh UUID.
 func WithExistingRequestID(ctx context.Context, id string) context.Context {
-	if id == "" {
+	if !isValidRequestID(id) {
 		return WithRequestID(ctx)
 	}
 	return context.WithValue(ctx, RequestIDKey, id)
+}
+
+// maxRequestIDLen bounds client-supplied request IDs.
+const maxRequestIDLen = 128
+
+// isValidRequestID reports whether id is non-empty, at most maxRequestIDLen
+// bytes and only contains [A-Za-z0-9._:-].
+func isValidRequestID(id string) bool {
+	if id == "" || len(id) > maxRequestIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			c == '.', c == '_', c == ':', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // GetRequestID retrieves the request ID from context

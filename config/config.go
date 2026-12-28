@@ -16,7 +16,11 @@ const (
 	// It can be overridden with -max-upload-size or BEAMDROP_MAX_UPLOAD_SIZE.
 	MaxUploadSize int64 = 5000 * 1024 * 1024
 
-	MultipartFormMaxMemory int64 = 10 << 30 // 10GB in bytes, for parsing multipart forms
+	// MultipartFormMaxMemory is how much of a multipart body is buffered in
+	// RAM while parsing; larger parts spill to temporary files on disk. It is
+	// not an upload size limit (see MaxUploadSize). Keeping it small stops a
+	// handful of concurrent uploads from exhausting server memory.
+	MultipartFormMaxMemory int64 = 32 << 20 // 32 MiB
 )
 
 // These are set via -ldflags at build time
@@ -78,6 +82,9 @@ type Flags struct {
 	DisableCSP         bool          // Skip setting Content-Security-Policy header
 	DisableCSRF        bool          // Skip CSRF token validation
 	DisableSystemStats bool          // Hide server disk/memory/CPU stats from the usage dashboard
+	// WebhookAllowPrivate permits webhook targets on loopback/private/link-local
+	// addresses (blocked by default to prevent SSRF).
+	WebhookAllowPrivate bool
 }
 
 func GetConfig() Config {

@@ -15,9 +15,13 @@ type DownloadHandler struct {
 	objectManager *storage.ObjectManager
 }
 
-func NewDownloadHandler(sharedDir string) *DownloadHandler {
+// NewDownloadHandler creates the /dl/ handler; om nil creates a private ObjectManager.
+func NewDownloadHandler(sharedDir string, om *storage.ObjectManager) *DownloadHandler {
+	if om == nil {
+		om = storage.NewObjectManager(sharedDir)
+	}
 	return &DownloadHandler{
-		objectManager: storage.NewObjectManager(sharedDir),
+		objectManager: om,
 	}
 }
 

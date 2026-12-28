@@ -81,6 +81,12 @@ func NormalizePath(path string) string {
 // Prometheus metrics: requests_total, request_duration_seconds, and
 // active_connections.
 func Middleware(next http.Handler) http.Handler {
+	return MiddlewareWithPath(next, func(r *http.Request) string { return NormalizePath(r.URL.Path) })
+}
+
+// MiddlewareWithPath is Middleware with a caller-supplied path label, for
+// handlers whose URL paths are unbounded (e.g. S3 bucket/key paths).
+func MiddlewareWithPath(next http.Handler, pathLabel func(*http.Request) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ActiveConnections.Inc()
 		defer ActiveConnections.Dec()
@@ -92,7 +98,7 @@ func Middleware(next http.Handler) http.Handler {
 
 		elapsed := time.Since(start).Seconds()
 		status := strconv.Itoa(rc.statusCode)
-		path := NormalizePath(r.URL.Path)
+		path := pathLabel(r)
 
 		RequestsTotal.WithLabelValues(r.Method, path, status).Inc()
 		RequestDurationSeconds.WithLabelValues(r.Method, path, status).Observe(elapsed)

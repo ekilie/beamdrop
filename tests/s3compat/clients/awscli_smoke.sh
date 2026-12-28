@@ -15,11 +15,13 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # Isolated CLI config: path-style addressing, no user profile leakage.
+# signature_version: AWS CLI v1 presigns with SigV2 against custom endpoints.
 cat >"$WORK/config" <<EOF
 [default]
 region = us-east-1
 s3 =
     addressing_style = path
+    signature_version = s3v4
 EOF
 export AWS_CONFIG_FILE="$WORK/config"
 export AWS_SHARED_CREDENTIALS_FILE="$WORK/credentials-none"

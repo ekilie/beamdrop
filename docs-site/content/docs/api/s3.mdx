@@ -26,6 +26,9 @@ region = us-east-1
 endpoint_url = http://localhost:7777
 s3 =
     addressing_style = path
+    # AWS CLI v1 presigns with legacy SigV2 against custom endpoints;
+    # Beamdrop accepts SigV4 only. Harmless on v2, which defaults to it.
+    signature_version = s3v4
 
 # ~/.aws/credentials
 [beamdrop]

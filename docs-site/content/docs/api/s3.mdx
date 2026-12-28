@@ -150,8 +150,8 @@ Not supported: virtual-host addressing, versioning, object tagging, bucket polic
 
 ## Limits and server flags
 
-- `-max-upload-size` limits `PutObject` bodies, each part, and the total size of a multipart upload (`400 EntityTooLarge`). Parts are also limited to 5 GiB.
-- `-max-storage` refuses writes once the limit is reached with `507 StorageFull`.
+- `-max-upload-size` (default 5000 MiB) caps the size of every object, for S3 as for the web UI and `/api/v1`: it limits `PutObject` bodies, each part, and the total size of a multipart upload. `UploadPart` / `UploadPartCopy` fail with `400 EntityTooLarge` as soon as the stored parts plus the new one would exceed it, and `CompleteMultipartUpload` checks the total again. Parts are also limited to 5 GiB. Raise the flag to store larger objects.
+- `-max-storage` refuses writes once the limit is reached with `507 StorageFull`. The data of unfinished multipart uploads counts towards it, and an `UploadPart` that would go past the limit is refused.
 - `-rate-limit` applies the general per-IP tier to S3 requests; limited requests get `503 SlowDown`, which SDKs retry with backoff.
 - `-api-auth=false` disables signature checking for development: any SigV4-signed request is accepted with any secret. Unsigned requests are never routed to the S3 gateway.
 - Webhooks fire for objects and buckets created or deleted through S3, attributed to the access key.

@@ -74,18 +74,29 @@ func (g *Gateway) uploadPart(w http.ResponseWriter, rq *request) error {
 	if uploadID == "" {
 		return errNoSuchUpload
 	}
-	if err := g.checkQuota(); err != nil {
+	// The object being assembled may not outgrow MaxUploadSize: limit this
+	// part to what the other stored parts leave (Complete checks again).
+	others, err := g.store.PartsSize(uploadID, rq.bucket, rq.key, n)
+	if err != nil {
 		return err
 	}
-	body, closeFn, err := g.body(rq, g.putLimit())
+	limit := min(g.putLimit(), g.maxUpload-others)
+	if limit < 0 {
+		return errEntityTooLarge
+	}
+	body, closeFn, err := g.body(rq, limit)
 	if err != nil {
 		return err
 	}
 	defer closeFn()
+	if err := g.checkQuotaFor(body.length); err != nil {
+		return err
+	}
 	part, err := g.store.PutPart(uploadID, rq.bucket, rq.key, n, body, nil)
 	if err != nil {
 		return err
 	}
+	storage.AddDirUsage(g.sharedDir, part.Size)
 	h := w.Header()
 	h.Set("ETag", quoteETag(part.ETag))
 	setChecksumHeaders(h, part.Checksums, "")
@@ -147,10 +158,14 @@ func (g *Gateway) uploadPartCopy(w http.ResponseWriter, rq *request) error {
 	if start >= 0 {
 		length = end - start + 1
 	}
-	if length > g.putLimit() {
+	others, err := g.store.PartsSize(uploadID, rq.bucket, rq.key, n)
+	if err != nil {
+		return err
+	}
+	if length > g.putLimit() || others+length > g.maxUpload {
 		return errEntityTooLarge
 	}
-	if err := g.checkQuota(); err != nil {
+	if err := g.checkQuotaFor(length); err != nil {
 		return err
 	}
 	part, err := g.store.CopyPart(uploadID, rq.bucket, rq.key, n, srcBucket, srcKey, start, end)
@@ -160,6 +175,7 @@ func (g *Gateway) uploadPartCopy(w http.ResponseWriter, rq *request) error {
 		}
 		return err
 	}
+	storage.AddDirUsage(g.sharedDir, part.Size)
 	res := copyPartResult{Xmlns: xmlNS, ETag: quoteETag(part.ETag), LastModified: isoTime(part.LastModified)}
 	fillChecksums(part.Checksums, &res.ChecksumCRC32, &res.ChecksumCRC32C, &res.ChecksumCRC64NVME, &res.ChecksumSHA1, &res.ChecksumSHA256)
 	writeXML(w, http.StatusOK, res)

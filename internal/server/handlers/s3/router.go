@@ -360,7 +360,12 @@ func (g *Gateway) requireBucket(bucket string) error {
 }
 
 // checkQuota rejects writes once the configured storage limit is reached.
-func (g *Gateway) checkQuota() error {
+func (g *Gateway) checkQuota() error { return g.checkQuotaFor(0) }
+
+// checkQuotaFor is checkQuota for a write of n more bytes (n <= 0: unknown):
+// it also rejects the write when it would take usage past the limit. Usage
+// includes multipart part data (storage.GetDirStorageUsage).
+func (g *Gateway) checkQuotaFor(n int64) error {
 	if g.maxStorage <= 0 {
 		return nil
 	}
@@ -368,7 +373,7 @@ func (g *Gateway) checkQuota() error {
 	if err != nil {
 		return err
 	}
-	if usage.UsedBytes >= uint64(g.maxStorage) {
+	if usage.UsedBytes >= uint64(g.maxStorage) || (n > 0 && usage.UsedBytes+uint64(n) > uint64(g.maxStorage)) {
 		return errStorageFull
 	}
 	return nil
@@ -381,6 +386,7 @@ type limitedBody struct {
 	r      io.Reader
 	sums   func() map[string]string
 	remain int64
+	length int64 // decoded length announced by the request, -1 if unknown
 }
 
 func (b *limitedBody) Read(p []byte) (int, error) {
@@ -411,7 +417,7 @@ func (g *Gateway) body(rq *request, limit int64) (*limitedBody, func(), error) {
 		br.Close()
 		return nil, nil, errEntityTooLarge
 	}
-	return &limitedBody{r: br, sums: br.Checksums, remain: limit}, func() { br.Close() }, nil
+	return &limitedBody{r: br, sums: br.Checksums, remain: limit, length: br.DecodedLength()}, func() { br.Close() }, nil
 }
 
 // readXMLBody reads a small XML request body (verified like any payload).

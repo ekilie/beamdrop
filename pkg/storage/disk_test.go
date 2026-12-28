@@ -110,7 +110,7 @@ func TestValidateMaxStorage(t *testing.T) {
 
 func TestGetDirStorageUsage_WithContent(t *testing.T) {
 	usageCacheLock.Lock()
-	usageCache = DirUsage{}
+	usageCache = map[string]DirUsage{}
 	usageCacheLock.Unlock()
 
 	tmpDir := t.TempDir()
@@ -134,5 +134,37 @@ func TestGetFilesystemStats(t *testing.T) {
 	}
 	if free == 0 {
 		t.Error("expected non-zero free")
+	}
+}
+
+func TestCalculateDirSize_CountsS3Uploads(t *testing.T) {
+	tmpDir := t.TempDir()
+	os.WriteFile(filepath.Join(tmpDir, "file.txt"), make([]byte, 50), 0644)
+	up := filepath.Join(tmpDir, ".beamdrop", "s3", "uploads", "id")
+	os.MkdirAll(up, 0755)
+	os.WriteFile(filepath.Join(up, "part-00001"), make([]byte, 1000), 0644)
+	meta := filepath.Join(tmpDir, ".beamdrop", "s3", "meta")
+	os.MkdirAll(meta, 0755)
+	os.WriteFile(filepath.Join(meta, "x.json"), make([]byte, 7), 0644)
+
+	size, err := calculateDirSize(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != 1050 {
+		t.Fatalf("expected 1050 bytes (files + multipart parts), got %d", size)
+	}
+}
+
+func TestAddDirUsage(t *testing.T) {
+	tmpDir := t.TempDir()
+	os.WriteFile(filepath.Join(tmpDir, "a"), make([]byte, 10), 0644)
+	if _, err := GetDirStorageUsage(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	AddDirUsage(tmpDir, 5)
+	u, _ := GetDirStorageUsage(tmpDir)
+	if u.UsedBytes != 15 {
+		t.Fatalf("expected cached 15, got %d", u.UsedBytes)
 	}
 }

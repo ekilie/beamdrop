@@ -327,6 +327,41 @@ func (s *S3Store) listPartNumbers(uploadID string) ([]int, error) {
 	return nums, nil
 }
 
+// PartsSize returns the total size of the part data files stored for an
+// upload, not counting part number except (0 counts every part). It stats
+// the files without reading their JSON records, so it is cheap enough to call
+// before every UploadPart.
+func (s *S3Store) PartsSize(uploadID, bucket, key string, except int) (int64, error) {
+	if _, err := s.bucketDir(bucket); err != nil {
+		return 0, err
+	}
+	if _, err := s.loadUpload(uploadID, bucket, key); err != nil {
+		return 0, err
+	}
+	des, err := os.ReadDir(s.uploadDir(uploadID))
+	if err != nil {
+		if isNotExist(err) {
+			return 0, ErrNoSuchUpload
+		}
+		return 0, err
+	}
+	skip := ""
+	if except > 0 {
+		skip = partDataName(except)
+	}
+	var total int64
+	for _, de := range des {
+		name := de.Name()
+		if !strings.HasPrefix(name, "part-") || strings.HasSuffix(name, ".json") || name == skip {
+			continue
+		}
+		if fi, err := de.Info(); err == nil && fi.Mode().IsRegular() {
+			total += fi.Size()
+		}
+	}
+	return total, nil
+}
+
 // ListParts lists parts with number > marker, at most max (<= 0 or > 1000 => 1000).
 func (s *S3Store) ListParts(uploadID, bucket, key string, marker, max int) ([]Part, bool, *Upload, error) {
 	if _, err := s.bucketDir(bucket); err != nil {

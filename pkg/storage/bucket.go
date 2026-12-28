@@ -147,7 +147,18 @@ func (bm *BucketManager) DeleteBucket(name string) error {
 		return ErrBucketNotEmpty
 	}
 
-	return os.Remove(bucketPath)
+	if err := os.Remove(bucketPath); err != nil {
+		return err
+	}
+	// Drop S3 sidecar metadata of the bucket (stored outside the bucket dir,
+	// so it never affects the emptiness check above).
+	os.RemoveAll(bm.s3MetaDir(name))
+	return nil
+}
+
+// s3MetaDir returns <sharedDir>/.beamdrop/s3/meta/<bucket> (see S3Store).
+func (bm *BucketManager) s3MetaDir(name string) string {
+	return filepath.Join(filepath.Dir(bm.basePath), ".beamdrop", "s3", "meta", name)
 }
 
 // BucketExists checks if a bucket exists

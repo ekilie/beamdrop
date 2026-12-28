@@ -102,11 +102,19 @@ func (g *Gateway) getObject(w http.ResponseWriter, rq *request, head bool) error
 	defer unlock()
 	defer f.Close()
 
+	// Object bodies are untrusted content served from the web UI's origin
+	// (e.g. a stored text/html object opened from a presigned link): never
+	// let the browser sniff them into something active, and sandbox them so
+	// any script runs in an opaque origin. These replace the web UI's
+	// security headers that middleware.SecurityHeaders set on the way in.
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "sandbox")
+
 	switch evalConditions(rq.Header, "", obj) {
 	case condPreconditionFailed:
 		return errPreconditionFailed
 	case condNotModified:
-		h := w.Header()
 		h.Set("ETag", quoteETag(obj.ETag))
 		h.Set("Last-Modified", obj.LastModified.UTC().Format(http.TimeFormat))
 		w.WriteHeader(http.StatusNotModified)
@@ -144,7 +152,6 @@ func (g *Gateway) getObject(w http.ResponseWriter, rq *request, head bool) error
 	}
 
 	setObjectHeaders(w, rq.Request, obj)
-	h := w.Header()
 	if partial {
 		h.Set("Content-Range", "bytes "+strconv.FormatInt(start, 10)+"-"+strconv.FormatInt(start+length-1, 10)+"/"+strconv.FormatInt(obj.Size, 10))
 		// Full-object checksums do not describe a range.

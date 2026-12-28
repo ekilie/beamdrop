@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -252,6 +253,9 @@ func Verify(r *http.Request, lookup CredentialLookup, now time.Time) (*Result, e
 	if e != nil {
 		return nil, e
 	}
+	if e := checkUnsignedAmzHeaders(r, p); e != nil {
+		return nil, e
+	}
 
 	if lookup == nil {
 		return nil, newErr(CodeInternalError, http.StatusInternalServerError, "no credential lookup configured")
@@ -305,6 +309,29 @@ func Verify(r *http.Request, lookup CredentialLookup, now time.Time) (*Result, e
 		scope:       scope,
 		amzDate:     amzDate,
 	}, nil
+}
+
+// checkUnsignedAmzHeaders rejects requests carrying an x-amz-* header that is
+// not covered by the signature, as S3 does: such headers change the meaning of
+// a request (x-amz-copy-source, x-amz-meta-*, x-amz-metadata-directive...), so
+// accepting them would let anyone holding a presigned URL, or replaying a
+// captured request, alter it. For presigned requests x-amz-content-sha256 is
+// exempt (S3 allows it unsigned there; the payload is not signed anyway).
+func checkUnsignedAmzHeaders(r *http.Request, p *authParams) *Error {
+	for name := range r.Header {
+		lower := strings.ToLower(name)
+		if !strings.HasPrefix(lower, "x-amz-") {
+			continue
+		}
+		if p.presigned && lower == "x-amz-content-sha256" {
+			continue
+		}
+		if !slices.Contains(p.signedHeaders, lower) {
+			return newErr(CodeAccessDenied, http.StatusForbidden,
+				"There were headers present in the request which were not signed")
+		}
+	}
+	return nil
 }
 
 func queryHas(rawQuery, key string) bool {

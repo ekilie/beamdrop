@@ -876,3 +876,50 @@ func TestHelpers(t *testing.T) {
 		t.Fatalf("uriEncode = %s", got)
 	}
 }
+
+// TestUnsignedAmzHeadersRejected: an x-amz-* header outside SignedHeaders is
+// rejected (header auth and presigned), except x-amz-content-sha256 on
+// presigned requests.
+func TestUnsignedAmzHeadersRejected(t *testing.T) {
+	const msg = "There were headers present in the request which were not signed"
+	wantUnsigned := func(t *testing.T, err error) {
+		t.Helper()
+		wantCode(t, err, CodeAccessDenied)
+		var e *Error
+		if errors.As(err, &e) && e.Message != msg {
+			t.Fatalf("message %q", e.Message)
+		}
+	}
+
+	// Header auth: the SDK signs every header it sends; one added afterwards is unsigned.
+	req := newClientRequest(t, "PUT", "bucket", "k", "", []byte("data"))
+	req.Header.Set("X-Amz-Meta-A", "1")
+	signHeader(t, req, sha256Hex([]byte("data")))
+	sr := toServer(t, req)
+	mustVerify(t, sr, sdkLook, sdkNow)
+	sr.Header.Set("X-Amz-Copy-Source", "bucket/secret")
+	_, err := Verify(sr, sdkLook, sdkNow)
+	wantUnsigned(t, err)
+
+	// Presigned PUT: injected copy source / metadata are rejected.
+	preq := newClientRequest(t, "PUT", "bucket", "upload.txt", "X-Amz-Expires=60", nil)
+	u, hdr, err := signer.PresignHTTP(context.Background(), sdkCreds, preq, UnsignedPayload, "s3", "us-east-1", sdkNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"X-Amz-Copy-Source", "X-Amz-Meta-Evil", "X-Amz-Metadata-Directive"} {
+		creq, _ := http.NewRequest("PUT", u, strings.NewReader("x"))
+		for k, v := range hdr {
+			if k != "Host" {
+				creq.Header[k] = v
+			}
+		}
+		creq.Header.Set(h, "v")
+		_, err := Verify(toServer(t, creq), sdkLook, sdkNow)
+		wantUnsigned(t, err)
+	}
+	// ...but an unsigned x-amz-content-sha256 is allowed on presigned requests.
+	creq, _ := http.NewRequest("PUT", u, strings.NewReader("x"))
+	creq.Header.Set("X-Amz-Content-Sha256", UnsignedPayload)
+	mustVerify(t, toServer(t, creq), sdkLook, sdkNow)
+}

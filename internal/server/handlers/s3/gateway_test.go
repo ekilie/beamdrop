@@ -199,7 +199,7 @@ func TestPutObjectHeadersAndValidation(t *testing.T) {
 	}
 	w = do(t, g, "HEAD", "/bkt1/a%20b/c.txt", nil, nil)
 	mustStatus(t, w, 200)
-	if w.Header().Get("Content-Length") != "5" || w.Header().Get("X-Amz-Meta-Color") != "red" ||
+	if w.Header().Get("Content-Length") != "5" || strings.Join(w.Header()["x-amz-meta-color"], ",") != "red" ||
 		w.Header().Get("Content-Language") != "en" || w.Header().Get("Accept-Ranges") != "bytes" {
 		t.Fatalf("HEAD headers: %v", w.Header())
 	}

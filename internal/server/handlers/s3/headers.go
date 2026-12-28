@@ -131,7 +131,10 @@ func setObjectHeaders(w http.ResponseWriter, r *http.Request, obj *storage.S3Obj
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		h.Set("X-Amz-Meta-"+k, m.UserMeta[k])
+		// Assigned directly, not via Set: Set would canonicalise the name to
+		// X-Amz-Meta-Foo, and boto3 and the AWS CLI take the metadata key's
+		// case from the raw header. S3 sends these lower-case.
+		h["x-amz-meta-"+k] = []string{m.UserMeta[k]}
 	}
 	if strings.EqualFold(r.Header.Get("X-Amz-Checksum-Mode"), "ENABLED") {
 		setChecksumHeaders(h, m.Checksums, m.ChecksumType)

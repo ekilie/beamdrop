@@ -126,8 +126,11 @@ def _():
         got += [o["Key"] for o in page.get("Contents", [])]
     assert got == sorted(keys, key=lambda k: k.encode()), (len(got), got[:5])
     assert pages == 2, pages
-    page = s3.list_objects_v2(Bucket=BUCKET, Prefix="many/", Delimiter="/")
-    assert [p["Prefix"] for p in page.get("CommonPrefixes", [])] == ["many/a/"], page.get("CommonPrefixes")
+    # "many/a/" sorts after the 1000 digit keys, so it is on page 2: paginate.
+    prefixes = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix="many/", Delimiter="/"):
+        prefixes += [p["Prefix"] for p in page.get("CommonPrefixes", [])]
+    assert prefixes == ["many/a/"], prefixes
 
 
 @check("list_objects_v1_paginator")

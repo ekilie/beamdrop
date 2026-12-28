@@ -224,14 +224,18 @@ func checkDatabase() ComponentStatus {
 		return ComponentStatus{Status: "unavailable", Message: "database instance is nil"}
 	}
 
+	// Health endpoints are public: log error details, return generic text
+	// (raw errors can disclose file-system paths and driver internals).
 	sqlDB, err := dbInstance.DB()
 	if err != nil {
-		return ComponentStatus{Status: "unavailable", Message: err.Error()}
+		slog.Warn("Health check: database handle unavailable", "error", err)
+		return ComponentStatus{Status: "unavailable", Message: "database unavailable"}
 	}
 
 	start := time.Now()
 	if err := sqlDB.Ping(); err != nil {
-		return ComponentStatus{Status: "unavailable", Message: err.Error()}
+		slog.Warn("Health check: database ping failed", "error", err)
+		return ComponentStatus{Status: "unavailable", Message: "database unreachable"}
 	}
 	latency := time.Since(start)
 
@@ -250,13 +254,15 @@ func checkStorage(sharedDir string) ComponentStatus {
 	start := time.Now()
 	info, err := os.Stat(sharedDir)
 	if err != nil {
-		return ComponentStatus{Status: "unavailable", Message: err.Error()}
+		slog.Warn("Health check: shared directory unavailable", "error", err)
+		return ComponentStatus{Status: "unavailable", Message: "shared directory unavailable"}
 	}
 	if !info.IsDir() {
 		return ComponentStatus{Status: "unavailable", Message: "path is not a directory"}
 	}
 	if _, err := os.ReadDir(sharedDir); err != nil {
-		return ComponentStatus{Status: "unavailable", Message: "directory not readable: " + err.Error()}
+		slog.Warn("Health check: shared directory not readable", "error", err)
+		return ComponentStatus{Status: "unavailable", Message: "directory not readable"}
 	}
 	latency := time.Since(start)
 

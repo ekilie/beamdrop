@@ -63,7 +63,7 @@ func (h *ShareableLinkHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateShareableLinkRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err != nil {
 		sendJSONError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -73,8 +73,18 @@ func (h *ShareableLinkHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate that the path exists
-	fullPath := filepath.Join(h.sharedDir, req.Path)
+	// Confine the path to the shared directory and refuse internal state:
+	// a share link is served publicly, so "../../etc" or ".beamdrop" here
+	// would expose arbitrary host files or the JWT secret / database.
+	if IsSensitiveRequestPath(req.Path) {
+		sendJSONError(w, "Operation on system files is not allowed", http.StatusForbidden)
+		return
+	}
+	fullPath, err := ResolvePath(h.sharedDir, req.Path)
+	if err != nil || IsSensitivePath(h.sharedDir, fullPath) {
+		sendJSONError(w, "Invalid path", http.StatusBadRequest)
+		return
+	}
 	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
 		sendJSONError(w, "Path does not exist", http.StatusNotFound)
 		return
@@ -133,9 +143,11 @@ func (h *ShareableLinkHandler) List(w http.ResponseWriter, r *http.Request) {
 	// Convert to response format (hide sensitive data)
 	var response []ShareableLinkInfo
 	for _, link := range links {
-		fullPath := filepath.Join(h.sharedDir, link.Path)
-		info, statErr := os.Stat(fullPath)
-		isDir := statErr == nil && info.IsDir()
+		isDir := false
+		if fullPath, err := ResolvePath(h.sharedDir, link.Path); err == nil {
+			info, statErr := os.Stat(fullPath)
+			isDir = statErr == nil && info.IsDir()
+		}
 		response = append(response, ShareableLinkInfo{
 			ID:          link.ID,
 			Path:        link.Path,
@@ -167,7 +179,7 @@ func (h *ShareableLinkHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	if err := db.DeleteShareableLink(token); err != nil {
 		slog.Error("Failed to delete shareable link", "error", err)
-		sendJSONError(w, err.Error(), http.StatusNotFound)
+		sendJSONError(w, "Shareable link not found", http.StatusNotFound)
 		return
 	}
 
@@ -207,7 +219,7 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 
 		if password == "" && r.Method == http.MethodPost {
 			var req ValidateLinkRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err == nil {
 				password = req.Password
 			}
 		}
@@ -236,6 +248,9 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 
 	// Serve the file or directory
 	basePath, err := ResolvePath(h.sharedDir, link.Path)
+	if err == nil && IsSensitivePath(h.sharedDir, basePath) {
+		err = errPathTraversal
+	}
 	if err != nil {
 		slog.Error("Invalid share path", "path", link.Path, "error", err)
 		sendJSONError(w, "File or folder not found", http.StatusNotFound)
@@ -247,7 +262,7 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 	fullPath := basePath
 	if fileParam := strings.TrimSpace(r.URL.Query().Get("file")); fileParam != "" {
 		childPath, err := ResolvePath(h.sharedDir, fileParam)
-		if err != nil || !isPathWithin(basePath, childPath) {
+		if err != nil || !isPathWithin(basePath, childPath) || IsSensitivePath(h.sharedDir, childPath) {
 			slog.Warn("Refusing out-of-share file path", "path", fileParam)
 			sendJSONError(w, "Invalid file path", http.StatusBadRequest)
 			return
@@ -287,6 +302,9 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 
 		var fileList []File
 		for _, f := range files {
+			if IsSensitiveName(f.Name()) {
+				continue
+			}
 			info, err := f.Info()
 			if err != nil {
 				continue
@@ -312,12 +330,11 @@ func (h *ShareableLinkHandler) Access(w http.ResponseWriter, r *http.Request) {
 		switch mode {
 		case "download":
 			// Force download with attachment header
-			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filepath.Base(requestedPath)))
-			http.ServeFile(w, r, fullPath)
+			serveUserFile(w, r, fullPath, true)
 		case "inline":
-			// Serve file inline for preview embedding
-			w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", filepath.Base(requestedPath)))
-			http.ServeFile(w, r, fullPath)
+			// Serve file inline for preview embedding (sandboxed: uploaded
+			// HTML/SVG must not run script in the application origin).
+			serveUserFile(w, r, fullPath, false)
 		default:
 			// Default: return file metadata as JSON for the preview page
 			contentType := detectContentType(fullPath)
@@ -379,8 +396,13 @@ func (h *ShareableLinkHandler) DownloadRaw(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// Resolve the full path
-	fullPath := filepath.Join(h.sharedDir, link.Path)
+	// Resolve the full path (confined to the shared directory)
+	fullPath, err := ResolvePath(h.sharedDir, link.Path)
+	if err != nil || IsSensitivePath(h.sharedDir, fullPath) {
+		slog.Warn("Refusing share download outside the shared directory", "token", token)
+		sendJSONError(w, "File not found", http.StatusNotFound)
+		return
+	}
 
 	fileInfo, err := os.Stat(fullPath)
 	if err != nil {
@@ -411,8 +433,7 @@ func (h *ShareableLinkHandler) DownloadRaw(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Serve the file as a download
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filepath.Base(link.Path)))
-	http.ServeFile(w, r, fullPath)
+	serveUserFile(w, r, fullPath, true)
 
 	slog.Info("Shareable link downloaded", "token", token, "path", link.Path)
 }

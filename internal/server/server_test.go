@@ -84,13 +84,42 @@ func TestNewUpgrader_NoOrigin_Allows(t *testing.T) {
 	}
 }
 
-func TestNewUpgrader_WildcardAllowsAll(t *testing.T) {
+func TestNewUpgrader_WildcardDoesNotAllowCrossOrigin(t *testing.T) {
+	// The stats socket is cookie-authenticated; "*" (meant for CORS without
+	// credentials) must not enable cross-site WebSocket hijacking.
 	upgrader := newUpgrader([]string{"*"})
 	r, _ := http.NewRequest("GET", "/", nil)
 	r.Header.Set("Origin", "http://evil.com")
 	r.Host = "example.com"
+	if upgrader.CheckOrigin(r) {
+		t.Fatal("expected wildcard not to allow cross-origin WebSocket handshakes")
+	}
+}
+
+func TestNewUpgrader_RejectsLookAlikeOrigins(t *testing.T) {
+	upgrader := newUpgrader(nil)
+	for _, origin := range []string{
+		"http://evil.com://example.com",
+		"http://example.com.evil.com",
+		"http://evilexample.com",
+		"null",
+	} {
+		r, _ := http.NewRequest("GET", "/", nil)
+		r.Header.Set("Origin", origin)
+		r.Host = "example.com"
+		if upgrader.CheckOrigin(r) {
+			t.Fatalf("expected origin %q to be rejected", origin)
+		}
+	}
+}
+
+func TestNewUpgrader_ExplicitOrigins_StillAllowSameOrigin(t *testing.T) {
+	upgrader := newUpgrader([]string{"http://allowed.com"})
+	r, _ := http.NewRequest("GET", "/", nil)
+	r.Header.Set("Origin", "https://example.com:7777")
+	r.Host = "example.com:7777"
 	if !upgrader.CheckOrigin(r) {
-		t.Fatal("expected wildcard to allow all origins")
+		t.Fatal("expected same-origin handshake to be allowed")
 	}
 }
 

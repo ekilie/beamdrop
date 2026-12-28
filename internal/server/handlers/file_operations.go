@@ -34,7 +34,7 @@ func (h *FileOperationsHandler) Move(w http.ResponseWriter, r *http.Request) {
 		TargetPath string `json:"targetPath"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err != nil {
 		slog.Error("Invalid move request", "error", err)
 		errors.InvalidRequest("Invalid request body").WriteHTTPResponse(w)
 		return
@@ -100,7 +100,7 @@ func (h *FileOperationsHandler) Trash(w http.ResponseWriter, r *http.Request) {
 		SourcePath string `json:"sourcePath"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err != nil {
 		slog.Error("Invalid trash request", "error", err)
 		errors.InvalidRequest("Invalid request body").WriteHTTPResponse(w)
 		return
@@ -172,7 +172,7 @@ func (h *FileOperationsHandler) Copy(w http.ResponseWriter, r *http.Request) {
 		TargetPath string `json:"targetPath"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err != nil {
 		slog.Error("Invalid copy request", "error", err)
 		errors.InvalidRequest("Invalid request body").WriteHTTPResponse(w)
 		return
@@ -248,7 +248,7 @@ func (h *FileOperationsHandler) Mkdir(w http.ResponseWriter, r *http.Request) {
 		DirPath string `json:"dirPath"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err != nil {
 		slog.Error("Invalid mkdir request", "error", err)
 		errors.InvalidRequest("Invalid request body").WriteHTTPResponse(w)
 		return
@@ -301,7 +301,7 @@ func (h *FileOperationsHandler) Rename(w http.ResponseWriter, r *http.Request) {
 		NewName string `json:"newName"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err != nil {
 		slog.Error("Invalid rename request", "error", err)
 		errors.InvalidRequest("Invalid request body").WriteHTTPResponse(w)
 		return
@@ -381,7 +381,7 @@ func (h *FileOperationsHandler) Write(w http.ResponseWriter, r *http.Request) {
 		Content  string `json:"content"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxWriteBodyBytes); err != nil {
 		slog.Error("Invalid write request", "error", err)
 		errors.InvalidRequest("Invalid request body").WriteHTTPResponse(w)
 		return
@@ -495,7 +495,7 @@ func (h *FileOperationsHandler) Star(w http.ResponseWriter, r *http.Request) {
 		FilePath string `json:"filePath"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxJSONBodyBytes); err != nil {
 		slog.Error("Invalid star request", "error", err)
 		errors.InvalidRequest("Invalid request body").WriteHTTPResponse(w)
 		return
@@ -575,6 +575,19 @@ func (h *FileOperationsHandler) Starred(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(map[string]any{
 		"starred": result,
 	})
+}
+
+// maxJSONBodyBytes bounds JSON request bodies on file-operation endpoints.
+const maxJSONBodyBytes = 1 << 20 // 1 MiB
+
+// maxWriteBodyBytes bounds the /write endpoint, whose body carries file content.
+const maxWriteBodyBytes = 32 << 20 // 32 MiB
+
+// decodeJSONBody decodes a size-limited JSON request body into v, so a single
+// request cannot make the server buffer an arbitrarily large body in memory.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	return json.NewDecoder(r.Body).Decode(v)
 }
 
 // Helper functions

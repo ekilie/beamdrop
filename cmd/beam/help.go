@@ -47,6 +47,8 @@ Options:
 		Disable CSRF token validation (useful behind CDN/proxy that modifies cookies)
   -disable-system-stats
 		Hide server disk/memory/CPU stats from the usage dashboard
+  -webhook-allow-private
+		Allow webhook targets on localhost/private/link-local addresses (blocked by default)
   -qr
 		Enable QR code generation
   -h
@@ -75,6 +77,7 @@ Environment Variables:
     BEAMDROP_DISABLE_CSP      -disable-csp     ("true"/"1" to enable)
     BEAMDROP_DISABLE_CSRF     -disable-csrf    ("true"/"1" to enable)
     BEAMDROP_DISABLE_SYSTEM_STATS -disable-system-stats ("true"/"1" to enable)
+    BEAMDROP_WEBHOOK_ALLOW_PRIVATE -webhook-allow-private ("true"/"1" to enable)
 
 S3-like API:
   When running, beamdrop exposes an S3-compatible API at /api/v1/

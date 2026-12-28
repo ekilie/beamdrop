@@ -25,11 +25,16 @@ type bucket struct {
 	lastRefill time.Time // last time tokens were refilled
 }
 
-// allow consumes one token and returns whether the request is allowed.
-func (b *bucket) allow(now time.Time) bool {
+// refill adds the tokens accrued since the last refill.
+func (b *bucket) refill(now time.Time) {
 	elapsed := now.Sub(b.lastRefill).Seconds()
 	b.tokens = math.Min(b.maxTokens, b.tokens+elapsed*b.refillRate)
 	b.lastRefill = now
+}
+
+// allow consumes one token and returns whether the request is allowed.
+func (b *bucket) allow(now time.Time) bool {
+	b.refill(now)
 
 	if b.tokens >= 1 {
 		b.tokens--
@@ -197,9 +202,83 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
+		if isSharePasswordAttempt(r) {
+			rl.serveSharePasswordAttempt(w, r, next, ip)
+			return
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
+
+// isSharePasswordAttempt reports whether r submits a password for a
+// password-protected share link.
+func isSharePasswordAttempt(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/api/shares/access/") &&
+		!strings.HasPrefix(r.URL.Path, "/api/shares/download/") {
+		return false
+	}
+	return r.Header.Get("X-Share-Password") != "" ||
+		r.URL.Query().Get("pwd") != "" ||
+		r.Method == http.MethodPost
+}
+
+// serveSharePasswordAttempt brute-force-protects share passwords with the
+// auth tier. Unlike /auth/login, a visitor of a protected share sends the
+// password with every request (listing, previews, downloads), so only
+// *failed* attempts (401 responses) consume auth tokens; once they are used
+// up, further password attempts from that IP get 429 until tokens refill.
+func (rl *RateLimiter) serveSharePasswordAttempt(w http.ResponseWriter, r *http.Request, next http.Handler, ip string) {
+	rl.mu.Lock()
+	cb := rl.getOrCreate(ip)
+	cb.auth.refill(time.Now())
+	ok := cb.auth.tokens >= 1
+	retry := cb.auth.retryAfter()
+	rl.mu.Unlock()
+
+	if !ok {
+		slog.Warn("Rate limit exceeded",
+			"ip", ip,
+			"tier", tierAuth.String(),
+			"path", r.URL.Path,
+			"retry_after", retry,
+		)
+		apperrors.RateLimitExceeded(retry).WriteHTTPResponse(w)
+		return
+	}
+
+	sw := &statusWriter{ResponseWriter: w}
+	next.ServeHTTP(sw, r)
+
+	if sw.status == http.StatusUnauthorized {
+		rl.mu.Lock()
+		rl.getOrCreate(ip).auth.allow(time.Now())
+		rl.mu.Unlock()
+	}
+}
+
+// statusWriter records the response status code.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // ---------------------------------------------------------------------------
 // Internals
@@ -287,18 +366,28 @@ func extractIP(r *http.Request, trustedProxies []*net.IPNet) string {
 
 	// Only trust forwarded headers if the direct connection is from a trusted proxy
 	if isTrustedProxy(directIP, trustedProxies) {
-		// Try X-Forwarded-For first (may contain comma-separated list)
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.SplitN(xff, ",", 2)
-			ip := strings.TrimSpace(parts[0])
-			if ip != "" {
-				return ip
+		// X-Forwarded-For is a comma-separated chain to which each proxy
+		// appends the address it received the request from. Everything to
+		// the left of our own proxies is client-controlled, so walk from the
+		// right and take the first address that is not a trusted proxy;
+		// taking the leftmost entry would let a client pick its own
+		// rate-limit identity (and bypass login brute-force limits).
+		if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(parts[i])
+				if net.ParseIP(ip) == nil {
+					break // malformed chain: fall back to the next source
+				}
+				if !isTrustedProxy(ip, trustedProxies) || i == 0 {
+					return ip
+				}
 			}
 		}
 
-		// Try X-Real-IP
-		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			return strings.TrimSpace(xri)
+		// Try X-Real-IP (set, not appended, by the proxy)
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(xri) != nil {
+			return xri
 		}
 	}
 

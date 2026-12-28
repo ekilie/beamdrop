@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ekilie/beamdrop/pkg/db"
+	"github.com/ekilie/beamdrop/pkg/middleware"
 	"github.com/ekilie/beamdrop/pkg/storage"
 )
 
@@ -37,7 +38,7 @@ func (h *DownloadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Look up the presigned URL
 	p, err := db.GetPresignedURLByToken(token)
 	if err != nil {
-		slog.Debug("Presigned URL access denied", "token", token, "error", err)
+		slog.Debug("Presigned URL access denied", "error", err)
 		sendJSONError(w, "Invalid or expired link", http.StatusGone)
 		return
 	}
@@ -75,6 +76,9 @@ func (h *DownloadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ext := strings.ToLower(filepath.Ext(p.Key))
 	contentType := getContentTypeForExt(ext)
 	w.Header().Set("Content-Type", contentType)
+	// Presigned links are public and served from the app origin: sandbox the
+	// response so an HTML/SVG object cannot run script there.
+	middleware.SetUserContentHeaders(w, p.Key)
 
 	// Use http.ServeContent for Range support
 	http.ServeContent(w, r, p.Key, info.LastModified, file)

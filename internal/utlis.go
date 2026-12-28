@@ -100,7 +100,9 @@ func ResolvePath(sharedDir, raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !strings.HasPrefix(absTarget, absShared) {
+	// A plain prefix check would let /srv/share match /srv/share-secret.
+	rel, err := filepath.Rel(absShared, absTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("invalid path")
 	}
 	return absTarget, nil

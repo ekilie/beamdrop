@@ -138,6 +138,7 @@ func main() {
 	disableCSP := flag.Bool("disable-csp", false, "Disable Content-Security-Policy header (useful behind CDN/proxy like Cloudflare)")
 	disableCSRF := flag.Bool("disable-csrf", false, "Disable CSRF token validation (useful behind CDN/proxy that modifies cookies)")
 	disableSystemStats := flag.Bool("disable-system-stats", false, "Hide server disk/memory/CPU stats from the usage dashboard")
+	webhookAllowPrivate := flag.Bool("webhook-allow-private", false, "Allow webhook targets on localhost/private/link-local addresses (blocked by default to prevent SSRF)")
 
 	// NOTE:Here i default it to 0 so when it zero we know that the flag wasnt passed
 	// Since the flag is a non-boolean value
@@ -176,6 +177,7 @@ func main() {
 	envBool("disable-csp", "BEAMDROP_DISABLE_CSP", disableCSP)
 	envBool("disable-csrf", "BEAMDROP_DISABLE_CSRF", disableCSRF)
 	envBool("disable-system-stats", "BEAMDROP_DISABLE_SYSTEM_STATS", disableSystemStats)
+	envBool("webhook-allow-private", "BEAMDROP_WEBHOOK_ALLOW_PRIVATE", webhookAllowPrivate)
 
 	// Parse max-storage from human-readable format
 	maxStorage, err := parseByteSize(*maxStorageStr)
@@ -243,6 +245,8 @@ func main() {
 		DisableCSP:         *disableCSP,
 		DisableCSRF:        *disableCSRF,
 		DisableSystemStats: *disableSystemStats,
+
+		WebhookAllowPrivate: *webhookAllowPrivate,
 	}
 
 	if flag.NArg() > 0 {

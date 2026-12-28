@@ -94,7 +94,9 @@ type ChecksumReporter interface {
 type sidecar struct {
 	Key       string     `json:"key"`
 	Size      int64      `json:"size"`
-	MTime     int64      `json:"mtime"` // unix nanos of the data file when written
+	MTime     int64      `json:"mtime"`         // unix nanos of the data file when written
+	Dev       uint64     `json:"dev,omitempty"` // device and inode of the data file (unix)
+	Ino       uint64     `json:"ino,omitempty"`
 	ETag      string     `json:"etag"`
 	DirMarker bool       `json:"dir_marker,omitempty"`
 	Meta      ObjectMeta `json:"meta"`
@@ -111,7 +113,16 @@ func (sc *sidecar) object() *S3Object {
 	}
 }
 
-// validFor reports whether the sidecar still describes the data at fi.
+// newFileSidecar starts a sidecar for the regular file described by fi.
+func newFileSidecar(key string, fi os.FileInfo) *sidecar {
+	sc := &sidecar{Key: key, Size: fi.Size(), MTime: fi.ModTime().UnixNano()}
+	sc.Dev, sc.Ino, _ = fileID(fi)
+	return sc
+}
+
+// validFor reports whether the sidecar still describes the data at fi:
+// same size, mtime and (where available) device+inode, so a same-size
+// overwrite through an atomic rename that keeps the mtime is detected too.
 func (sc *sidecar) validFor(key string, fi os.FileInfo) bool {
 	if sc == nil || sc.Key != key {
 		return false
@@ -119,7 +130,13 @@ func (sc *sidecar) validFor(key string, fi os.FileInfo) bool {
 	if sc.DirMarker {
 		return fi.IsDir()
 	}
-	return fi.Mode().IsRegular() && fi.Size() == sc.Size && fi.ModTime().UnixNano() == sc.MTime
+	if !fi.Mode().IsRegular() || fi.Size() != sc.Size || fi.ModTime().UnixNano() != sc.MTime {
+		return false
+	}
+	if dev, ino, ok := fileID(fi); ok && (dev != sc.Dev || ino != sc.Ino) {
+		return false
+	}
+	return true
 }
 
 func keyHash(key string) string {

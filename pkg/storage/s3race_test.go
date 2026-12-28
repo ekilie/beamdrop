@@ -94,3 +94,40 @@ func TestS3Store_DeleteBucketNotEmptyChangesNothing(t *testing.T) {
 		t.Fatalf("empty directory removed although the bucket is not empty: %v", err)
 	}
 }
+
+// TestS3Store_SidecarDetectsSameSizeRename: replacing a file by an atomic
+// rename with the same size and mtime invalidates its sidecar (inode check).
+func TestS3Store_SidecarDetectsSameSizeRename(t *testing.T) {
+	if fi, err := os.Stat("."); err != nil {
+		t.Fatal(err)
+	} else if _, _, ok := fileID(fi); !ok {
+		t.Skip("no inode information on this platform")
+	}
+	s, dir := newTestStore(t)
+	mustPut(t, s, "doc.txt", "aaaa", ObjectMeta{ContentType: "x/y", UserMeta: map[string]string{"k": "v"}})
+	p := filepath.Join(dir, "buckets", tb, "doc.txt")
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "buckets", tb, "new.tmp")
+	if err := os.WriteFile(tmp, []byte("bbbb"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		t.Fatal(err)
+	}
+	if fi2, _ := os.Stat(p); fi2.Size() != fi.Size() || !fi2.ModTime().Equal(fi.ModTime()) {
+		t.Fatalf("test setup: size/mtime differ")
+	}
+	obj, err := s.Stat(tb, "doc.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obj.ETag != md5hex([]byte("bbbb")) || obj.Meta.UserMeta != nil {
+		t.Fatalf("stale sidecar used after rename: %+v", obj)
+	}
+}

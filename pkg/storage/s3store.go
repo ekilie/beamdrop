@@ -9,8 +9,8 @@ package storage
 //	<sharedDir>/.beamdrop/s3/meta/<bucket>/<sha256(key)>.json sidecar metadata
 //	<sharedDir>/.beamdrop/s3/uploads/<uploadId>/            multipart state (upload.json, part-NNNNN, part-NNNNN.json)
 //
-// A sidecar is trusted only while the data file's size and mtime (unix nanos)
-// match the values recorded in it. Otherwise (file replaced through the web UI
+// A sidecar is trusted only while the data file's size, mtime (unix nanos)
+// and, on unix, device+inode match the values recorded in it. Otherwise (file replaced through the web UI
 // or /api/v1) the object is described by computed values: Content-Type from
 // the file extension and an ETag that depends on the operation:
 //   - GetObject / HeadObject (Open, Stat) compute the content MD5 lazily for
@@ -210,12 +210,8 @@ func (s *S3Store) describe(bucket, key, path string, fi os.FileInfo, f *os.File)
 // computedSidecar describes a file that has no valid sidecar: Content-Type
 // from the extension and the synthetic ETag (see syntheticETag).
 func computedSidecar(key string, fi os.FileInfo) *sidecar {
-	sc := &sidecar{
-		Key:   key,
-		Size:  fi.Size(),
-		MTime: fi.ModTime().UnixNano(),
-		Meta:  ObjectMeta{ContentType: contentTypeForKey(key), StorageClass: DefaultStorageClass},
-	}
+	sc := newFileSidecar(key, fi)
+	sc.Meta = ObjectMeta{ContentType: contentTypeForKey(key), StorageClass: DefaultStorageClass}
 	sc.ETag = syntheticETag(key, sc.Size, sc.MTime)
 	return sc
 }
@@ -450,7 +446,8 @@ func (s *S3Store) commitWrite(bucket, key, path string, aw *AtomicWriter, etag s
 	if err != nil {
 		return nil, err
 	}
-	sc := &sidecar{Key: key, Size: fi.Size(), MTime: fi.ModTime().UnixNano(), ETag: etag, Meta: meta}
+	sc := newFileSidecar(key, fi)
+	sc.ETag, sc.Meta = etag, meta
 	if err := writeJSONAtomic(s.metaPath(bucket, key), sc); err != nil {
 		return nil, fmt.Errorf("write object metadata: %w", err)
 	}
@@ -651,9 +648,10 @@ func (s *S3Store) replaceMetadata(bucket, key, path string, newMeta ObjectMeta) 
 	if err != nil {
 		return nil, err
 	}
-	sc := &sidecar{Key: key, Size: obj.Size, MTime: fi.ModTime().UnixNano(), ETag: obj.ETag, DirMarker: obj.DirMarker, Meta: meta}
-	if obj.DirMarker {
-		sc.MTime = now.UnixNano()
+	sc := &sidecar{Key: key, MTime: now.UnixNano(), ETag: obj.ETag, DirMarker: true, Meta: meta}
+	if !obj.DirMarker {
+		sc = newFileSidecar(key, fi)
+		sc.ETag, sc.Meta = obj.ETag, meta
 	}
 	if err := writeJSONAtomic(s.metaPath(bucket, key), sc); err != nil {
 		return nil, err

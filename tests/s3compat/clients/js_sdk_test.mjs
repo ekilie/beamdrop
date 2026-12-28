@@ -116,8 +116,12 @@ await check("ListObjectsV2 paginator >1000 keys + delimiter", async () => {
   }
   const want = [...keys].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   assert.deepEqual(got, want);
-  const d = await s3.send(new ListObjectsV2Command({ Bucket, Prefix: "many/", Delimiter: "/" }));
-  assert.deepEqual((d.CommonPrefixes ?? []).map((p) => p.Prefix), ["many/a/"]);
+  // "many/a/" sorts after the 1000 digit keys, so it is on page 2: paginate.
+  const prefixes = [];
+  for await (const page of paginateListObjectsV2({ client: s3 }, { Bucket, Prefix: "many/", Delimiter: "/" })) {
+    for (const p of page.CommonPrefixes ?? []) prefixes.push(p.Prefix);
+  }
+  assert.deepEqual(prefixes, ["many/a/"]);
 });
 
 await check("CopyObject", async () => {

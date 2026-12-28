@@ -617,9 +617,11 @@ func (s *S3Store) Abort(uploadID, bucket, key string) error {
 	return os.RemoveAll(s.uploadDir(uploadID))
 }
 
-// CleanupStaleUploads removes uploads initiated more than maxAge ago, and
-// upload directories without valid state whose mtime is older than maxAge.
-// maxAge <= 0 uses DefaultStaleUploadAge.
+// CleanupStaleUploads removes uploads with no activity for maxAge: neither
+// upload.json nor any part was written within maxAge (an upload that is
+// still receiving parts is kept however old it is). Upload directories
+// without valid state are aged the same way. maxAge <= 0 uses
+// DefaultStaleUploadAge.
 func (s *S3Store) CleanupStaleUploads(maxAge time.Duration) error {
 	if maxAge <= 0 {
 		maxAge = DefaultStaleUploadAge
@@ -636,15 +638,8 @@ func (s *S3Store) CleanupStaleUploads(maxAge time.Duration) error {
 	for _, de := range des {
 		id := de.Name()
 		dir := filepath.Join(s.uploadsRoot, id)
-		var started time.Time
-		if u, err := s.readUpload(id); err == nil {
-			started = u.Initiated
-		} else if fi, err := de.Info(); err == nil {
-			started = fi.ModTime()
-		} else {
-			continue
-		}
-		if !started.Before(cutoff) {
+		last, ok := lastActivity(dir)
+		if !ok || !last.Before(cutoff) {
 			continue
 		}
 		unlock, err := s.locks.Lock(uploadLockBucket, id)
@@ -660,6 +655,29 @@ func (s *S3Store) CleanupStaleUploads(maxAge time.Duration) error {
 		unlock()
 	}
 	return errors.Join(errs...)
+}
+
+// lastActivity returns the newest mtime of path and, if it is a directory,
+// of its entries (upload.json, parts and their records).
+func lastActivity(path string) (time.Time, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	last := fi.ModTime()
+	if !fi.IsDir() {
+		return last, true
+	}
+	des, err := os.ReadDir(path)
+	if err != nil {
+		return last, true
+	}
+	for _, de := range des {
+		if info, err := de.Info(); err == nil && info.ModTime().After(last) {
+			last = info.ModTime()
+		}
+	}
+	return last, true
 }
 
 // RunUploadCleanup calls CleanupStaleUploads(maxAge) immediately and then

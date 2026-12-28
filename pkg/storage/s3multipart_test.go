@@ -343,15 +343,24 @@ func TestMultipart_CleanupStale(t *testing.T) {
 	fresh, _ := s.CreateUpload(tb, "fresh", ObjectMeta{}, "")
 	stale, _ := s.CreateUpload(tb, "stale", ObjectMeta{}, "")
 	putPart(t, s, stale, 1, []byte("x"))
-	// Age the stale upload.
-	p := filepath.Join(s.uploadDir(stale.ID), "upload.json")
-	stale.Initiated = time.Now().Add(-8 * 24 * time.Hour)
-	data, _ := json.Marshal(stale)
-	os.WriteFile(p, data, 0644)
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	ageUpload := func(u *Upload) {
+		u.Initiated = old
+		data, _ := json.Marshal(u)
+		os.WriteFile(filepath.Join(s.uploadDir(u.ID), "upload.json"), data, 0644)
+		filepath.WalkDir(s.uploadDir(u.ID), func(p string, _ os.DirEntry, _ error) error {
+			return os.Chtimes(p, old, old)
+		})
+	}
+	// Age the stale upload: no activity for 8 days.
+	ageUpload(stale)
+	// Initiated 8 days ago but a part arrived just now: still active.
+	active, _ := s.CreateUpload(tb, "active", ObjectMeta{}, "")
+	ageUpload(active)
+	putPart(t, s, active, 2, []byte("y"))
 	// Orphan dir without upload.json (crash during CreateUpload).
 	orphan := filepath.Join(s.uploadsRoot, strings.Repeat("ab", 32))
 	os.MkdirAll(orphan, 0755)
-	old := time.Now().Add(-8 * 24 * time.Hour)
 	os.Chtimes(orphan, old, old)
 
 	if err := s.CleanupStaleUploads(0); err != nil {
@@ -365,6 +374,9 @@ func TestMultipart_CleanupStale(t *testing.T) {
 	}
 	if _, _, _, err := s.ListParts(fresh.ID, tb, "fresh", 0, 0); err != nil {
 		t.Fatalf("fresh upload removed: %v", err)
+	}
+	if _, _, _, err := s.ListParts(active.ID, tb, "active", 0, 0); err != nil {
+		t.Fatalf("upload with recent parts removed: %v", err)
 	}
 }
 

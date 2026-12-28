@@ -162,11 +162,7 @@ func (m *APIAuthMiddleware) Middleware(next http.Handler) http.Handler {
 		}
 
 		// Update last used timestamp (async to not slow down request)
-		select {
-		case lastUsedCh <- accessKeyID:
-		default:
-			slog.Warn("Last-used update dropped, queue full")
-		}
+		RecordKeyUse(accessKeyID)
 
 		// Store the authenticated access key ID in request context
 		ctx := context.WithValue(r.Context(), reqctx.AccessKeyIDKey, accessKeyID)
@@ -235,8 +231,18 @@ func (m *APIAuthMiddleware) verifyPresignedToken(r *http.Request, token string) 
 	return apiKey, true
 }
 
+// RecordKeyUse queues an asynchronous update of the key's last-used
+// timestamp. It never blocks; updates are dropped when the queue is full.
+func RecordKeyUse(accessKeyID string) {
+	select {
+	case lastUsedCh <- accessKeyID:
+	default:
+		slog.Warn("Last-used update dropped, queue full")
+	}
+}
+
 func isMethodAllowed(permissions, method string) bool {
-	canRead, canWrite := parsePermissions(permissions)
+	canRead, canWrite := ParsePermissions(permissions)
 	switch strings.ToUpper(method) {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return canRead
@@ -247,14 +253,14 @@ func isMethodAllowed(permissions, method string) bool {
 	}
 }
 
-func parsePermissions(raw string) (bool, bool) {
+// ParsePermissions parses an API key's permission string ("read", "write",
+// "read,write"; empty means both) into read and write capabilities.
+func ParsePermissions(raw string) (canRead, canWrite bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return true, true
 	}
 
-	canRead := false
-	canWrite := false
 	for _, part := range strings.Split(trimmed, ",") {
 		switch strings.ToLower(strings.TrimSpace(part)) {
 		case "read":

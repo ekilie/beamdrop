@@ -73,7 +73,7 @@ func TestPresignedQueryToken_EnforcesBucketScope(t *testing.T) {
 
 func TestPresignCreate_UsesAuthenticatedKeyAsCreator(t *testing.T) {
 	setupMiddlewareTestDB(t)
-	h := NewPresignHandler(t.TempDir())
+	h := NewPresignHandler(t.TempDir(), nil)
 
 	body, _ := json.Marshal(map[string]any{"bucket": "photos", "key": "a.jpg"})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/presign", bytes.NewReader(body))

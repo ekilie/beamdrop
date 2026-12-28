@@ -18,9 +18,13 @@ type PresignHandler struct {
 	objectManager *storage.ObjectManager
 }
 
-func NewPresignHandler(sharedDir string) *PresignHandler {
+// NewPresignHandler creates a presign handler; om nil creates a private ObjectManager.
+func NewPresignHandler(sharedDir string, om *storage.ObjectManager) *PresignHandler {
+	if om == nil {
+		om = storage.NewObjectManager(sharedDir)
+	}
 	return &PresignHandler{
-		objectManager: storage.NewObjectManager(sharedDir),
+		objectManager: om,
 	}
 }
 

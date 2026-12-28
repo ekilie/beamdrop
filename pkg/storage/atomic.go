@@ -30,6 +30,15 @@ func NewAtomicWriter(targetPath string) (*AtomicWriter, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
+	return newAtomicWriterInDir(targetPath)
+}
+
+// newAtomicWriterInDir is NewAtomicWriter without creating the target's
+// directory: it fails (with a not-exist error) if the directory is missing.
+// The S3 store uses it so a write racing a bucket or upload removal cannot
+// recreate the removed directory.
+func newAtomicWriterInDir(targetPath string) (*AtomicWriter, error) {
+	dir := filepath.Dir(targetPath)
 
 	// Create temp file in the same directory (required for atomic rename)
 	tempFile, err := os.CreateTemp(dir, TempFilePrefix)

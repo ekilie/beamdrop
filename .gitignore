@@ -54,3 +54,7 @@ cmd/*/*
 beamdrop.db
 docs/.DS_Store
 .DS_Store
+
+# S3 compatibility suite client deps
+tests/s3compat/clients/node_modules/
+tests/s3compat/clients/__pycache__/

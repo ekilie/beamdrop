@@ -57,7 +57,7 @@ beamdrop -dir /path/to/share -api-auth -tls-cert cert.pem -tls-key key.pem
 ## All Features
 
 - **Web-based file manager** — modern React UI with drag-and-drop upload, search, and file operations (move, copy, rename, mkdir)
-- **S3-compatible API** — buckets, objects, presigned URLs, HMAC-SHA256 auth
+- **S3-compatible API** — works with the AWS CLI, AWS SDKs, boto3 and rclone (SigV4, multipart, presigned URLs); the legacy `/api/v1` JSON API is still available
 - **Shareable links** — generate unique URLs with optional password protection and expiry
 - **Real-time stats** — live storage metrics via WebSocket
 - **Single binary** — zero dependencies, runs on Linux, macOS, and Windows
@@ -338,7 +338,29 @@ A pre-built Grafana dashboard is available at [`docs/grafana-dashboard.json`](do
 | `-v`               | Show version                                                              | -                         |
 | `-h`               | Show help                                                                 | -                         |
 
-## API Usage
+## S3-compatible API
+
+Beamdrop speaks the Amazon S3 protocol (AWS Signature V4, XML, multipart
+uploads, presigned URLs, aws-chunked checksums) on the same port as the web
+UI. Point any S3 client at it with **path-style** addressing, region
+`us-east-1`, and an API key from the Keys page as access key / secret:
+
+```bash
+export AWS_ACCESS_KEY_ID=BDK_a1b2c3d4e5f6a7b8 AWS_SECRET_ACCESS_KEY=sk_your_secret_key AWS_REGION=us-east-1
+aws configure set default.s3.addressing_style path
+aws --endpoint-url http://localhost:7777 s3 mb s3://my-files
+aws --endpoint-url http://localhost:7777 s3 cp ./photo.jpg s3://my-files/
+```
+
+boto3, the JavaScript v3 and Go v2 SDKs (`forcePathStyle` / `UsePathStyle`)
+and rclone (`provider = Other`, `force_path_style = true`) work the same way.
+See the [S3-compatible API docs](docs-site/content/docs/api/s3.mdx) for
+client examples, supported operations and limits.
+
+## API Usage (legacy `/api/v1`)
+
+The custom JSON API below predates S3 compatibility and keeps working; new
+integrations should prefer the S3-compatible API for buckets and objects.
 
 ### Creating an API Key
 

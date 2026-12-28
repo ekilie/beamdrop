@@ -1,0 +1,171 @@
+---
+title: S3-compatible API
+description: Use the AWS CLI, boto3, the AWS SDKs, rclone and other S3 clients against Beamdrop.
+---
+
+Beamdrop speaks the Amazon S3 protocol on the same port as the web UI. Any request signed with AWS Signature Version 4 (an `Authorization: AWS4-HMAC-SHA256 ...` header or a presigned `X-Amz-Algorithm` URL) is handled by the S3 gateway; everything else still goes to the web UI and the [legacy `/api/v1` API](/api).
+
+## Client settings
+
+| Setting | Value |
+| --- | --- |
+| Endpoint | `http://host:7777` (or your HTTPS origin) |
+| Addressing | **Path style** (`http://host:7777/bucket/key`); virtual-host style is not supported |
+| Region | `us-east-1` (any region is accepted in the signature) |
+| Access key ID / secret | An API key from the **API keys** page of the web UI (or [`POST /api/v1/keys`](/api/api-keys)) |
+
+API key permissions apply as in `/api/v1`: `GET`/`HEAD` need `read`, everything else needs `write`, and a bucket-scoped key can only touch its bucket (`ListBuckets` then returns just that bucket).
+
+<Tabs groupId="s3-client" persist items={['AWS CLI', 'boto3', 'JavaScript v3', 'Go v2', 'rclone']}>
+<Tab value="AWS CLI">
+
+```ini
+# ~/.aws/config
+[profile beamdrop]
+region = us-east-1
+endpoint_url = http://localhost:7777
+s3 =
+    addressing_style = path
+    # AWS CLI v1 presigns with legacy SigV2 against custom endpoints;
+    # Beamdrop accepts SigV4 only. Harmless on v2, which defaults to it.
+    signature_version = s3v4
+
+# ~/.aws/credentials
+[beamdrop]
+aws_access_key_id = BDK_a1b2c3d4e5f6a7b8
+aws_secret_access_key = sk_your_secret_key
+```
+
+```bash
+aws --profile beamdrop s3 mb s3://my-files
+aws --profile beamdrop s3 cp ./photo.jpg s3://my-files/photos/photo.jpg
+aws --profile beamdrop s3 ls s3://my-files --recursive
+aws --profile beamdrop s3 presign s3://my-files/photos/photo.jpg --expires-in 3600
+```
+
+</Tab>
+<Tab value="boto3">
+
+```python
+import boto3
+from botocore.config import Config
+
+s3 = boto3.client(
+    "s3",
+    endpoint_url="http://localhost:7777",
+    region_name="us-east-1",
+    aws_access_key_id="BDK_a1b2c3d4e5f6a7b8",
+    aws_secret_access_key="sk_your_secret_key",
+    config=Config(s3={"addressing_style": "path"}),
+)
+
+s3.create_bucket(Bucket="my-files")
+s3.upload_file("photo.jpg", "my-files", "photos/photo.jpg")
+for page in s3.get_paginator("list_objects_v2").paginate(Bucket="my-files"):
+    for obj in page.get("Contents", []):
+        print(obj["Key"], obj["Size"])
+```
+
+</Tab>
+<Tab value="JavaScript v3">
+
+```js
+import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+
+const s3 = new S3Client({
+  endpoint: "http://localhost:7777",
+  region: "us-east-1",
+  forcePathStyle: true,
+  credentials: {
+    accessKeyId: "BDK_a1b2c3d4e5f6a7b8",
+    secretAccessKey: "sk_your_secret_key",
+  },
+});
+
+await s3.send(new PutObjectCommand({ Bucket: "my-files", Key: "hello.txt", Body: "hi" }));
+const res = await s3.send(new GetObjectCommand({ Bucket: "my-files", Key: "hello.txt" }));
+console.log(await res.Body.transformToString());
+```
+
+</Tab>
+<Tab value="Go v2">
+
+```go
+cfg, err := config.LoadDefaultConfig(ctx,
+	config.WithRegion("us-east-1"),
+	config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+		"BDK_a1b2c3d4e5f6a7b8", "sk_your_secret_key", "")),
+)
+if err != nil {
+	log.Fatal(err)
+}
+client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+	o.BaseEndpoint = aws.String("http://localhost:7777")
+	o.UsePathStyle = true
+})
+
+_, err = client.PutObject(ctx, &s3.PutObjectInput{
+	Bucket: aws.String("my-files"),
+	Key:    aws.String("hello.txt"),
+	Body:   strings.NewReader("hi"),
+})
+```
+
+Large files work with `manager.Uploader` (multipart) and `s3.NewPresignClient` creates presigned URLs.
+
+</Tab>
+<Tab value="rclone">
+
+```ini
+# ~/.config/rclone/rclone.conf
+[beamdrop]
+type = s3
+provider = Other
+access_key_id = BDK_a1b2c3d4e5f6a7b8
+secret_access_key = sk_your_secret_key
+endpoint = http://localhost:7777
+region = us-east-1
+force_path_style = true
+```
+
+```bash
+rclone mkdir beamdrop:my-files
+rclone sync ./photos beamdrop:my-files/photos
+rclone ls beamdrop:my-files
+```
+
+</Tab>
+</Tabs>
+
+## Supported operations
+
+| Area | Operations |
+| --- | --- |
+| Buckets | `ListBuckets`, `CreateBucket`, `HeadBucket`, `DeleteBucket`, `GetBucketLocation`, `GetBucketVersioning` (never enabled), `GetBucketAcl` / `PutBucketAcl` (private only) |
+| Objects | `PutObject`, `GetObject`, `HeadObject`, `DeleteObject`, `DeleteObjects`, `CopyObject`, `GetObjectAcl` / `PutObjectAcl` (private only), `GetObjectTagging` (always empty) |
+| Listing | `ListObjects` and `ListObjectsV2` with `prefix`, `delimiter`, `marker`, `start-after`, `continuation-token`, `max-keys` and `encoding-type=url` |
+| Multipart | `CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`, `CompleteMultipartUpload`, `AbortMultipartUpload`, `ListParts`, `ListMultipartUploads` |
+| Requests | Header and presigned SigV4, `aws-chunked` streaming bodies (signed and unsigned, with trailers), `Content-MD5` and CRC32 / CRC32C / CRC64NVME / SHA-1 / SHA-256 checksums, `Range`, `If-Match` / `If-None-Match` / `If-Modified-Since` / `If-Unmodified-Since`, conditional writes with `If-None-Match: *`, `response-*` overrides, `x-amz-meta-*` and the standard content headers |
+
+Objects keep their ETag (MD5, or `<md5>-<parts>` for multipart uploads), `Content-Type`, `Content-Encoding`, `Content-Disposition`, `Content-Language`, `Cache-Control`, `Expires`, user metadata and checksums. Abandoned multipart uploads are removed after 7 days.
+
+Not supported: virtual-host addressing, versioning, object tagging, bucket policies, CORS / lifecycle / encryption / website / replication / object-lock configuration (reads return the usual S3 "does not exist" errors, writes return `501 NotImplemented`), non-private ACLs, server-side encryption, POST policy uploads, `ListObjectVersions` and S3 Select.
+
+## Limits and server flags
+
+- `-max-upload-size` (default 5000 MiB) caps the size of every object, for S3 as for the web UI and `/api/v1`: it limits `PutObject` bodies, each part, and the total size of a multipart upload. `UploadPart` / `UploadPartCopy` fail with `400 EntityTooLarge` as soon as the stored parts plus the new one would exceed it, and `CompleteMultipartUpload` checks the total again. Parts are also limited to 5 GiB. Raise the flag to store larger objects.
+- `-max-storage` refuses writes once the limit is reached with `507 StorageFull`. The data of unfinished multipart uploads counts towards it, and an `UploadPart` that would go past the limit is refused.
+- `-rate-limit` does not throttle authenticated S3 requests. Requests that fail authentication (bad signature, unknown key, expired URL...) are charged to the general per-IP tier; once an IP is over it, its failing requests get `503 SlowDown`, which SDKs retry with backoff.
+- `-api-auth=false` disables signature checking for development: any SigV4-signed request is accepted with any secret. Unsigned requests are never routed to the S3 gateway.
+- Webhooks fire for objects and buckets created or deleted through S3, attributed to the access key.
+
+## Storage notes
+
+Objects are ordinary files under `<shared-dir>/buckets/<bucket>/<key>`, so they also appear in the web UI; S3 metadata is kept next to them in `.beamdrop/s3/`. Because keys map to paths:
+
+- a key cannot be both an object and a "directory" of other keys (`a` and `a/b`); the second write fails with `409 InvalidRequest`;
+- keys ending in `/` (folder markers) can only hold empty objects;
+- keys with `.` or `..` segments, empty segments (`a//b`) or a leading `/` are rejected;
+- on case-insensitive file systems, keys that differ only by case collide.
+
+Files changed through the web UI or `/api/v1` lose their stored S3 metadata. `GetObject` / `HeadObject` recompute their ETag from the content (files up to 256 MiB; larger ones get a stable `<hash>-1` ETag) and cache it. Listings never read file contents, so until such a file has been read or HEAD-ed once it is listed with the stable `<hash>-1` ETag.

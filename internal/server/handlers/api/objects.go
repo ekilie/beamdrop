@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ekilie/beamdrop/internal"
 	"github.com/ekilie/beamdrop/config"
+	"github.com/ekilie/beamdrop/internal"
 	"github.com/ekilie/beamdrop/pkg/errors"
 	"github.com/ekilie/beamdrop/pkg/middleware"
 	"github.com/ekilie/beamdrop/pkg/reqctx"
@@ -23,10 +23,15 @@ type ObjectHandler struct {
 	bucketManager *storage.BucketManager
 }
 
-// NewObjectHandler creates a new object handler
-func NewObjectHandler(sharedDir string) *ObjectHandler {
+// NewObjectHandler creates a new object handler. om is shared with the other
+// handlers (and the S3 gateway) so object locks serialize across APIs; nil
+// creates a private one.
+func NewObjectHandler(sharedDir string, om *storage.ObjectManager) *ObjectHandler {
+	if om == nil {
+		om = storage.NewObjectManager(sharedDir)
+	}
 	return &ObjectHandler{
-		objectManager: storage.NewObjectManager(sharedDir),
+		objectManager: om,
 		bucketManager: storage.NewBucketManager(sharedDir),
 	}
 }

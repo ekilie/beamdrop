@@ -220,3 +220,15 @@ func TestBucketManager_BucketExists(t *testing.T) {
 		t.Fatal("invalid name should not exist")
 	}
 }
+
+func TestCreateBucket_RejectsAdjacentPeriods(t *testing.T) {
+	bm := NewBucketManager(t.TempDir())
+	for _, name := range []string{"a..b", "ab.-c", "ab-.c"} {
+		if err := bm.CreateBucket(name); err != ErrInvalidBucketName {
+			t.Errorf("CreateBucket(%q) = %v, want ErrInvalidBucketName", name, err)
+		}
+		if _, err := bm.CreateBucketIfNotExists(name); err != ErrInvalidBucketName {
+			t.Errorf("CreateBucketIfNotExists(%q) = %v, want ErrInvalidBucketName", name, err)
+		}
+	}
+}

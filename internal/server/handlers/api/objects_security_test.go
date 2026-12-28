@@ -20,7 +20,7 @@ func TestGetObject_IsSandboxed(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	NewObjectHandler(sharedDir).Handle(rec, httptest.NewRequest(http.MethodGet, "/api/v1/buckets/photos/evil.html", nil))
+	NewObjectHandler(sharedDir, nil).Handle(rec, httptest.NewRequest(http.MethodGet, "/api/v1/buckets/photos/evil.html", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}

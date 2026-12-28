@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -19,18 +20,19 @@ type DirUsage struct {
 	LastUpdated  time.Time `json:"lastUpdated"`
 }
 
-// Cached usage to avoid frequent disk walks.
+// Cached usage (per directory) to avoid frequent disk walks.
 var (
-	usageCache     DirUsage
+	usageCache     = map[string]DirUsage{}
 	usageCacheLock sync.RWMutex
 	usageCacheTTL  = 15 * time.Second
 )
 
-// GetDirStorageUsage returns cached or freshly computed usage for dir.
+// GetDirStorageUsage returns cached or freshly computed usage for dir. The
+// used figure is what -max-storage is enforced against: user files plus
+// in-progress S3 multipart part data (see calculateDirSize).
 func GetDirStorageUsage(dir string) (DirUsage, error) {
 	usageCacheLock.RLock()
-	if time.Since(usageCache.LastUpdated) < usageCacheTTL && usageCache.UsedBytes > 0 {
-		cached := usageCache
+	if cached, ok := usageCache[dir]; ok && time.Since(cached.LastUpdated) < usageCacheTTL && cached.UsedBytes > 0 {
 		usageCacheLock.RUnlock()
 		return cached, nil
 	}
@@ -45,31 +47,74 @@ func GetDirStorageUsage(dir string) (DirUsage, error) {
 	}
 
 	usage.UsedBytes = used
-	if usage.TotalBytes > 0 {
-		usage.UsagePercent = float64(usage.UsedBytes) / float64(usage.TotalBytes) * 100
-	}
-
+	usage.setPercent()
 	usage.LastUpdated = time.Now()
 
 	usageCacheLock.Lock()
-	usageCache = usage
+	usageCache[dir] = usage
 	usageCacheLock.Unlock()
 
 	return usage, nil
 }
 
-// calculateDirSize walks root, summing file sizes (skips .beamdrop dirs).
-func calculateDirSize(root string) (uint64, error) {
-	var size uint64
+func (u *DirUsage) setPercent() {
+	if u.TotalBytes > 0 {
+		u.UsagePercent = float64(u.UsedBytes) / float64(u.TotalBytes) * 100
+	}
+}
 
+// AddDirUsage adds n bytes to the cached usage of dir (if cached) so that
+// writes made within the cache TTL are not invisible to quota checks. The
+// next refresh replaces the estimate with a real walk.
+func AddDirUsage(dir string, n int64) {
+	if n <= 0 {
+		return
+	}
+	usageCacheLock.Lock()
+	defer usageCacheLock.Unlock()
+	if u, ok := usageCache[dir]; ok {
+		u.UsedBytes += uint64(n)
+		u.setPercent()
+		usageCache[dir] = u
+	}
+}
+
+// s3UploadsDir is where S3 multipart part data lives (see S3Store).
+func s3UploadsDir(root string) string {
+	return filepath.Join(root, ".beamdrop", "s3", "uploads")
+}
+
+// calculateDirSize walks root, summing file sizes. Internal state
+// (.beamdrop, .beamdrop_data, .beamdrop_trash) is skipped, except S3
+// multipart part data under .beamdrop/s3/uploads: it is user data on its way
+// to becoming an object, so it counts towards usage and -max-storage.
+func calculateDirSize(root string) (uint64, error) {
+	size, err := walkSize(root, true)
+	if err != nil {
+		return 0, err
+	}
+	uploads, err := walkSize(s3UploadsDir(root), false)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	return size + uploads, nil
+}
+
+// walkSize sums the sizes of the regular files below root. Entries that
+// vanish during the walk (concurrent deletes) are ignored.
+func walkSize(root string, skipInternal bool) (uint64, error) {
+	var size uint64
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if path != root && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".beamdrop" || name == ".beamdrop_data" || name == ".beamdrop_trash" {
+			if skipInternal && (name == ".beamdrop" || name == ".beamdrop_data" || name == ".beamdrop_trash") {
 				return filepath.SkipDir
 			}
 			return nil

@@ -170,7 +170,7 @@ func TestPresignedDownload_IsSandboxed(t *testing.T) {
 			t.Fatal(err)
 		}
 		rec := httptest.NewRecorder()
-		NewDownloadHandler(sharedDir).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/"+p.Token, nil))
+		NewDownloadHandler(sharedDir, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dl/"+p.Token, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: expected 200, got %d", key, rec.Code)
 		}

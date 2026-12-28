@@ -365,17 +365,32 @@ func (s *S3Store) ListParts(uploadID, bucket, key string, marker, max int) ([]Pa
 // returned: key > keyMarker, or key == keyMarker and ID > uploadIDMarker
 // (only when uploadIDMarker is set). max <= 0 or > 1000 => 1000.
 func (s *S3Store) ListUploads(bucket, prefix, keyMarker, uploadIDMarker string, max int) ([]Upload, bool, error) {
-	if _, err := s.bucketDir(bucket); err != nil {
-		return nil, false, err
-	}
 	if max <= 0 || max > DefaultMaxKeys {
 		max = DefaultMaxKeys
 	}
-	all, err := s.allUploads()
+	sel, err := s.ListAllUploads(bucket, prefix, keyMarker, uploadIDMarker)
 	if err != nil {
 		return nil, false, err
 	}
-	var sel []Upload
+	if len(sel) > max {
+		return sel[:max], true, nil
+	}
+	return sel, false, nil
+}
+
+// ListAllUploads is ListUploads without the page limit: every matching
+// upload after the markers, sorted. Each call reads every upload.json once,
+// so callers that need more than one page (e.g. to roll keys up into common
+// prefixes) should call it once per request rather than paging ListUploads.
+func (s *S3Store) ListAllUploads(bucket, prefix, keyMarker, uploadIDMarker string) ([]Upload, error) {
+	if _, err := s.bucketDir(bucket); err != nil {
+		return nil, err
+	}
+	all, err := s.allUploads()
+	if err != nil {
+		return nil, err
+	}
+	sel := []Upload{}
 	for _, u := range all {
 		if u.Bucket != bucket || !strings.HasPrefix(u.Key, prefix) {
 			continue
@@ -394,13 +409,7 @@ func (s *S3Store) ListUploads(bucket, prefix, keyMarker, uploadIDMarker string, 
 		}
 		return sel[i].ID < sel[j].ID
 	})
-	if sel == nil {
-		sel = []Upload{}
-	}
-	if len(sel) > max {
-		return sel[:max], true, nil
-	}
-	return sel, false, nil
+	return sel, nil
 }
 
 func (s *S3Store) allUploads() ([]Upload, error) {

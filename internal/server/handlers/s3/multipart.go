@@ -348,56 +348,53 @@ func (g *Gateway) listMultipartUploads(w http.ResponseWriter, rq *request) error
 		writeXML(w, http.StatusOK, res)
 		return nil
 	}
-	// Keys rolled up into a common prefix count once towards max-uploads, so
-	// fetch pages until enough entries were produced.
-	seenCP := map[string]bool{}
+	// Uploads are loaded and sorted once; the loop below walks that finite
+	// slice, so the request terminates whatever the markers are. Keys rolled
+	// up into a common prefix count once towards max-uploads; in key order
+	// the keys of one common prefix are contiguous.
+	ups, err := g.store.ListAllUploads(rq.bucket, o.prefix, keyMarker, idMarker)
+	if err != nil {
+		return err
+	}
 	count := 0
-	km, im := keyMarker, idMarker
-	for {
-		ups, truncated, err := g.store.ListUploads(rq.bucket, o.prefix, km, im, storage.DefaultMaxKeys)
-		if err != nil {
-			return err
-		}
-		for _, u := range ups {
-			if count == maxUploads {
-				res.IsTruncated = true
-				return g.finishUploadList(w, res)
-			}
-			if o.delimiter != "" {
-				rest := strings.TrimPrefix(u.Key, o.prefix)
-				if j := strings.Index(rest, o.delimiter); j >= 0 {
-					cp := o.prefix + rest[:j+len(o.delimiter)]
-					if cp <= keyMarker && keyMarker != "" {
-						continue
-					}
-					if !seenCP[cp] {
-						seenCP[cp] = true
-						res.CommonPrefixes = append(res.CommonPrefixes, commonPrefix{Prefix: o.enc(cp)})
-						count++
-						res.NextKeyMarker, res.NextUploadIDMarker = o.enc(cp), ""
-					}
-					km, im = u.Key, u.ID
+	lastCP := ""
+	for _, u := range ups {
+		if o.delimiter != "" {
+			rest := strings.TrimPrefix(u.Key, o.prefix)
+			if j := strings.Index(rest, o.delimiter); j >= 0 {
+				cp := o.prefix + rest[:j+len(o.delimiter)]
+				if cp == lastCP || (keyMarker != "" && cp <= keyMarker) {
 					continue
 				}
+				if count == maxUploads {
+					res.IsTruncated = true
+					break
+				}
+				lastCP = cp
+				res.CommonPrefixes = append(res.CommonPrefixes, commonPrefix{Prefix: o.enc(cp)})
+				count++
+				res.NextKeyMarker, res.NextUploadIDMarker = o.enc(cp), ""
+				continue
 			}
-			res.Uploads = append(res.Uploads, uploadEntry{
-				Key:               o.enc(u.Key),
-				UploadID:          u.ID,
-				Initiator:         defaultOwner,
-				Owner:             defaultOwner,
-				StorageClass:      storage.DefaultStorageClass,
-				Initiated:         isoTime(u.Initiated),
-				ChecksumAlgorithm: strings.ToUpper(u.ChecksumAlgorithm),
-				ChecksumType:      u.Meta.ChecksumType,
-			})
-			count++
-			res.NextKeyMarker, res.NextUploadIDMarker = o.enc(u.Key), u.ID
-			km, im = u.Key, u.ID
 		}
-		if !truncated {
-			return g.finishUploadList(w, res)
+		if count == maxUploads {
+			res.IsTruncated = true
+			break
 		}
+		res.Uploads = append(res.Uploads, uploadEntry{
+			Key:               o.enc(u.Key),
+			UploadID:          u.ID,
+			Initiator:         defaultOwner,
+			Owner:             defaultOwner,
+			StorageClass:      storage.DefaultStorageClass,
+			Initiated:         isoTime(u.Initiated),
+			ChecksumAlgorithm: strings.ToUpper(u.ChecksumAlgorithm),
+			ChecksumType:      u.Meta.ChecksumType,
+		})
+		count++
+		res.NextKeyMarker, res.NextUploadIDMarker = o.enc(u.Key), u.ID
 	}
+	return g.finishUploadList(w, res)
 }
 
 func (g *Gateway) finishUploadList(w http.ResponseWriter, res listMultipartUploadsResult) error {

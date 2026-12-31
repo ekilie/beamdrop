@@ -343,19 +343,87 @@ A pre-built Grafana dashboard is available at [`docs/grafana-dashboard.json`](do
 Beamdrop speaks the Amazon S3 protocol (AWS Signature V4, XML, multipart
 uploads, presigned URLs, aws-chunked checksums) on the same port as the web
 UI. Point any S3 client at it with **path-style** addressing, region
-`us-east-1`, and an API key from the Keys page as access key / secret:
+`us-east-1`, and an API key from the Keys page as access key / secret.
+
+### AWS CLI
 
 ```bash
 export AWS_ACCESS_KEY_ID=BDK_a1b2c3d4e5f6a7b8 AWS_SECRET_ACCESS_KEY=sk_your_secret_key AWS_REGION=us-east-1
 aws configure set default.s3.addressing_style path
 aws --endpoint-url http://localhost:7777 s3 mb s3://my-files
 aws --endpoint-url http://localhost:7777 s3 cp ./photo.jpg s3://my-files/
+aws --endpoint-url http://localhost:7777 s3 presign s3://my-files/photo.jpg --expires-in 3600
 ```
 
-boto3, the JavaScript v3 and Go v2 SDKs (`forcePathStyle` / `UsePathStyle`)
-and rclone (`provider = Other`, `force_path_style = true`) work the same way.
-See the [S3-compatible API docs](docs-site/content/docs/api/s3.mdx) for
-client examples, supported operations and limits.
+(AWS CLI v1 additionally needs `aws configure set default.s3.signature_version s3v4`.)
+
+### Go v2 SDK
+
+```go
+cfg, _ := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
+client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+	o.BaseEndpoint = aws.String("http://localhost:7777")
+	o.UsePathStyle = true
+	o.Credentials = credentials.NewStaticCredentialsProvider(
+		"BDK_a1b2c3d4e5f6a7b8", "sk_your_secret_key", "")
+})
+_, err := client.PutObject(ctx, &s3.PutObjectInput{
+	Bucket: aws.String("my-files"), Key: aws.String("hello.txt"),
+	Body: strings.NewReader("hi"),
+})
+```
+
+Large files: `manager.NewUploader(client)` handles multipart automatically;
+`s3.NewPresignClient(client)` creates presigned URLs.
+
+### JavaScript / TypeScript (SDK v3)
+
+```ts
+const s3 = new S3Client({
+  endpoint: "http://localhost:7777",
+  region: "us-east-1",
+  forcePathStyle: true,
+  credentials: { accessKeyId: "BDK_a1b2c3d4e5f6a7b8", secretAccessKey: "sk_your_secret_key" },
+});
+await s3.send(new PutObjectCommand({ Bucket: "my-files", Key: "hello.txt", Body: "hi" }));
+```
+
+### boto3 (Python)
+
+```python
+s3 = boto3.client("s3", endpoint_url="http://localhost:7777", region_name="us-east-1",
+                  aws_access_key_id="BDK_a1b2c3d4e5f6a7b8",
+                  aws_secret_access_key="sk_your_secret_key",
+                  config=Config(s3={"addressing_style": "path"}))
+s3.upload_file("photo.jpg", "my-files", "photos/photo.jpg")
+```
+
+### rclone
+
+```ini
+[beamdrop]
+type = s3
+provider = Other
+access_key_id = BDK_a1b2c3d4e5f6a7b8
+secret_access_key = sk_your_secret_key
+endpoint = http://localhost:7777
+region = us-east-1
+force_path_style = true
+```
+
+### Runnable examples
+
+Complete, runnable walkthroughs live in the repository:
+
+- [`examples/go-s3`](examples/go-s3) — AWS SDK for Go v2: basic CRUD,
+  multipart uploads (`manager.Uploader`/`Downloader` and the explicit
+  low-level flow), and presigned GET/PUT URLs
+- [`examples/ts-s3`](examples/ts-s3) — AWS SDK v3 in TypeScript: the same
+  flows with `@aws-sdk/lib-storage` and `@aws-sdk/s3-request-presigner`
+  (runnable with Bun or Node)
+
+The full client settings, supported operations and limits are documented in
+[S3-compatible API docs](docs-site/content/docs/api/s3.mdx).
 
 ## API Usage (legacy `/api/v1`)
 

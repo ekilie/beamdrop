@@ -169,3 +169,14 @@ Objects are ordinary files under `<shared-dir>/buckets/<bucket>/<key>`, so they 
 - on case-insensitive file systems, keys that differ only by case collide.
 
 Files changed through the web UI or `/api/v1` lose their stored S3 metadata. `GetObject` / `HeadObject` recompute their ETag from the content (files up to 256 MiB; larger ones get a stable `<hash>-1` ETag) and cache it. Listings never read file contents, so until such a file has been read or HEAD-ed once it is listed with the stable `<hash>-1` ETag.
+
+## Runnable examples
+
+The repository ships complete, runnable walkthroughs for the two most common SDKs. Each program reads its settings from environment variables (see each directory's `.env.example`) and covers bucket setup, object CRUD, listing, copy, delete, multipart upload and presigned URLs against a real server:
+
+| Example | SDK | Run |
+| --- | --- | --- |
+| [`examples/go-s3`](https://github.com/ekilie/beamdrop/tree/main/examples/go-s3) | AWS SDK for Go v2 | `go run ./examples/go-s3` |
+| [`examples/ts-s3`](https://github.com/ekilie/beamdrop/tree/main/examples/ts-s3) | AWS SDK for JavaScript v3 (TypeScript) | `bun install && bun run start` |
+
+`examples/go-s3` has three programs: `main.go` (basic CRUD walkthrough), `multipart/` (`manager.Uploader`/`Downloader` plus the explicit low-level multipart flow) and `presigned/` (presigned GET and PUT fetched with a plain HTTP client). `examples/ts-s3` mirrors them: `index.ts`, `multipart.ts` (`@aws-sdk/lib-storage`) and `presigned.ts` (`@aws-sdk/s3-request-presigner`, fetched with plain `fetch()`).
